@@ -9,5 +9,6 @@
     "breeze",
     "breeze-dark"
   ],
-  "scratchpad_name": "scratch"
+  "scratchpad_name": "scratch",
+  "system_poll_ms": 2000
 }

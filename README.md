@@ -26,6 +26,7 @@ The frontend only reads the generated files; other panels, applets or scripts ca
 - Atomic updates via `write(tmp) + rename()` for inotify consumers
 - Directory permissions `0700`, file permissions `0600`
 - Heartbeat while Meta is held; the frontend hides stale OSD automatically if the daemon dies
+- Continuously samples system metrics (battery, temperature, CPU, memory) and atomically writes `system.json` for the frontend system widget
 - `backend.json` hot reloads within about a second
 
 ## Dependencies
@@ -72,6 +73,7 @@ See [`examples/backend.json`](examples/backend.json).
 | `icon_theme` | `""` | Icon theme override; empty follows `GTK_ICON_THEME` / GTK settings |
 | `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | Fallback icon theme search order |
 | `scratchpad_name` | `scratch` | Workspace name used when emitting scratchpad windows as a workspace entry (max 64 chars); no workspace is emitted when scratchpad is empty |
+| `system_poll_ms` | `2000` | System metrics sampling / `system.json` write interval in milliseconds (clamped 500–60000) |
 
 Changing `icon_px`, `icon_theme` or `fallback_themes` clears old cache files, re-renders PNGs and updates `icons.json`; changing `scratchpad_name` rewrites `state.json` immediately. The frontend reloads either automatically.
 
@@ -87,6 +89,7 @@ Files:
 - `state.json` — workspaces/windows (scratchpad is an extra workspace inside `workspaces`) + `meta_held` + `updated_ms`
 - `icons.json` — `app_id -> absolute PNG path` map plus icon metadata
 - `icons/icon-<hash>.png` — pre-rendered RGBA icons (hash includes `app_id|icon_path|icon_px` so theme/size changes never collide with stale cache)
+- `system.json` — system metrics: battery percent, temperature (°C), CPU percent, memory percent
 
 `state.json`:
 
@@ -152,6 +155,25 @@ Files:
 }
 ```
 
+`system.json`:
+
+```json
+{
+  "version": 1,
+  "updated_ms": 10979378,
+  "battery": { "available": true, "percent": 78.0, "status": "Discharging" },
+  "temperature": { "available": true, "celsius": 47.0 },
+  "cpu": { "available": true, "percent": 12.5 },
+  "memory": { "available": true, "percent": 46.2 }
+}
+```
+
+- Battery: `/sys/class/power_supply/BAT*`
+- Temperature: prefers CPU thermal zones such as `x86_pkg_temp` / `TCPU`, falls back to `coretemp` / `k10temp` hwmon sensors
+- CPU: delta from `/proc/stat`
+- Memory: `MemTotal` and `MemAvailable` from `/proc/meminfo`
+- Missing hardware sets the corresponding `available` to `false`; `system_poll_ms` controls the refresh interval and `updated_ms` also uses `CLOCK_MONOTONIC` milliseconds.
+
 ## systemd user service
 
 See [`examples/cosmic-meta-osd-daemon.service`](examples/cosmic-meta-osd-daemon.service). Start it on `graphical-session.target` with `ConditionEnvironment=WAYLAND_DISPLAY`.
@@ -164,6 +186,9 @@ https://github.com/aoterman12365/cosmic-meta-osd
 ```bash
 # dump normalized workspace/window state (the scratchpad workspace is included in workspaces)
 cosmic-meta-osd-daemon --dump
+
+# dump one system-metrics snapshot
+cosmic-meta-osd-daemon --dump-system
 
 # force a provider
 cosmic-meta-osd-daemon --provider niri --dump

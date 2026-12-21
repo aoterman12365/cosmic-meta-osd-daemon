@@ -8,6 +8,7 @@ pub struct BackendConfig {
     pub icon_theme: String,
     pub fallback_themes: Vec<String>,
     pub scratchpad_name: String,
+    pub system_poll_ms: u64,
 }
 
 impl Default for BackendConfig {
@@ -24,6 +25,7 @@ impl Default for BackendConfig {
                 "breeze-dark".into(),
             ],
             scratchpad_name: "scratch".into(),
+            system_poll_ms: 2000,
         }
     }
 }
@@ -34,6 +36,7 @@ struct RawConfig {
     icon_theme: Option<String>,
     fallback_themes: Option<Vec<String>>,
     scratchpad_name: Option<String>,
+    system_poll_ms: Option<i64>,
 }
 
 pub fn config_path() -> PathBuf {
@@ -78,6 +81,9 @@ pub fn load_config(path: &PathBuf) -> BackendConfig {
         if !name.is_empty() {
             cfg.scratchpad_name = name.chars().take(64).collect();
         }
+    }
+    if let Some(ms) = raw.system_poll_ms {
+        cfg.system_poll_ms = ms.clamp(500, 60_000) as u64;
     }
     cfg
 }

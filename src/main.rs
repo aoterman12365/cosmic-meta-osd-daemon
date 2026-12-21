@@ -5,11 +5,13 @@ mod json_util;
 mod protocols;
 mod providers;
 mod state;
+mod system;
 
 use crate::config::{config_path, load_config, BackendConfig};
 use crate::icons::IconResolver;
 use crate::providers::{select_provider, Provider};
 use crate::state::{Snapshot, WorkspaceInfo};
+use crate::system::SystemSampler;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::{AsRawFd, RawFd};
@@ -232,6 +234,9 @@ struct Daemon {
     seq: i64,
     last_state_write_ms: i64,
     last_icons_json: Option<String>,
+    system_path: PathBuf,
+    system_sampler: SystemSampler,
+    system_check_at: i64,
     refresh_at: Option<i64>,
     rescan_at: i64,
     icon_retry_at: i64,
@@ -426,19 +431,36 @@ impl Daemon {
         }
     }
 
+    fn write_system(&mut self) {
+        let snap = self.system_sampler.sample(now_ms());
+        let Ok(text) = serde_json::to_string(&snap) else {
+            return;
+        };
+        if let Err(e) = write_atomic(&self.system_path, &text) {
+            log(&format!("write system.json failed: {e}"));
+        }
+    }
+
     fn run(&mut self) {
         scan_inputs(&mut self.inputs);
         self.rescan_at = now_ms() + 2000;
         self.icon_retry_at = now_ms() + 10_000;
         self.config_check_at = now_ms() + 1000;
+        self.system_check_at = now_ms() + self.icon_resolver.config().system_poll_ms as i64;
         self.check_config(true);
         self.ensure_icons();
         self.write_icons_if_changed();
         self.fetch_and_apply();
         self.write_state(false);
+        self.write_system();
 
         loop {
             let now = now_ms();
+            if now >= self.system_check_at {
+                self.write_system();
+                let interval = self.icon_resolver.config().system_poll_ms as i64;
+                self.system_check_at = now + interval.max(500);
+            }
             if now >= self.config_check_at {
                 self.check_config(false);
                 self.config_check_at = now + 1000;
@@ -480,7 +502,11 @@ impl Daemon {
             for d in &self.inputs {
                 pfds.push(libc::pollfd { fd: d.fd, events: libc::POLLIN, revents: 0 });
             }
-            let mut next = self.rescan_at.min(self.icon_retry_at).min(self.config_check_at);
+            let mut next = self
+                .rescan_at
+                .min(self.icon_retry_at)
+                .min(self.config_check_at)
+                .min(self.system_check_at);
             if self.meta_held {
                 if let Some(t) = self.refresh_at {
                     next = next.min(t);
@@ -525,6 +551,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut forced: Option<String> = None;
     let mut dump = false;
+    let mut dump_system = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -536,12 +563,24 @@ fn main() {
                 dump = true;
                 i += 1;
             }
+            "--dump-system" => {
+                dump_system = true;
+                i += 1;
+            }
             "-v" | "--verbose" => i += 1,
             _ => {
-                eprintln!("usage: cosmic-meta-osd-daemon [--provider NAME] [--dump] [-v]");
+                eprintln!(
+                    "usage: cosmic-meta-osd-daemon [--provider NAME] [--dump] [--dump-system] [-v]"
+                );
                 std::process::exit(2);
             }
         }
+    }
+    if dump_system {
+        let mut sampler = SystemSampler::new();
+        let snap = sampler.sample(now_ms());
+        println!("{}", serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()));
+        return;
     }
     let Some(mut provider) = select_provider(forced.as_deref()) else {
         if verbose() {
@@ -580,6 +619,7 @@ fn main() {
     set_mode(&runtime, 0o700);
     let state_path = runtime.join("state.json");
     let icons_path = runtime.join("icons.json");
+    let system_path = runtime.join("system.json");
     let cfg_path = config_path();
     let cfg = load_config(&cfg_path);
     let icon_resolver = IconResolver::new(&runtime, cfg);
@@ -600,6 +640,9 @@ fn main() {
         seq: 0,
         last_state_write_ms: 0,
         last_icons_json: None,
+        system_path,
+        system_sampler: SystemSampler::new(),
+        system_check_at: 0,
         refresh_at: None,
         rescan_at: 0,
         icon_retry_at: 0,

@@ -26,6 +26,7 @@
 - 通过 `write(tmp) + rename()` 原子更新状态文件，方便 inotify 监听
 - 目录权限 `0700`、文件权限 `0600`
 - Meta 按住期间持续刷新心跳时间戳；守护进程异常退出后前端可自动隐藏旧 OSD
+- 持续采集系统指标（电池、温度、CPU、内存）并原子写入 `system.json`，供前端 system widget 显示
 - 约 1 秒内热加载 `backend.json`
 
 ## 依赖
@@ -72,6 +73,7 @@ cargo test
 | `icon_theme` | `""` | 图标主题覆盖；留空则跟随 `GTK_ICON_THEME` / GTK 设置 |
 | `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | 图标主题回退搜索顺序 |
 | `scratchpad_name` | `scratch` | 暂存区窗口作为工作区条目输出时使用的工作区名称（最长 64 字符）；没有暂存窗口时不生成该工作区 |
+| `system_poll_ms` | `2000` | 系统指标采样和写入 `system.json` 的间隔（毫秒，限制 500–60000） |
 
 修改 `icon_px`、`icon_theme` 或 `fallback_themes` 后会清理旧缓存、重新渲染 PNG 并更新 `icons.json`；修改 `scratchpad_name` 会直接重写 `state.json`。前端都会自动重新加载。
 
@@ -87,6 +89,7 @@ cargo test
 - `state.json` — 当前工作区/窗口状态（暂存区作为额外工作区包含在 `workspaces` 中）+ `meta_held` + `updated_ms`
 - `icons.json` — `app_id -> PNG 绝对路径` 映射及图标元数据
 - `icons/icon-<hash>.png` — 预渲染 RGBA 图标（哈希包含 `app_id|icon_path|icon_px`，主题/尺寸变化不会与旧缓存冲突）
+- `system.json` — 系统指标：电池百分比、温度（°C）、CPU 百分比、内存百分比
 
 `state.json`：
 
@@ -152,6 +155,25 @@ cargo test
 }
 ```
 
+`system.json`：
+
+```json
+{
+  "version": 1,
+  "updated_ms": 10979378,
+  "battery": { "available": true, "percent": 78.0, "status": "Discharging" },
+  "temperature": { "available": true, "celsius": 47.0 },
+  "cpu": { "available": true, "percent": 12.5 },
+  "memory": { "available": true, "percent": 46.2 }
+}
+```
+
+- 电池：`/sys/class/power_supply/BAT*`
+- 温度：优先 `x86_pkg_temp` / `TCPU` 等 CPU thermal zone，回退 `coretemp` / `k10temp` hwmon
+- CPU：`/proc/stat` 差值计算
+- 内存：`/proc/meminfo` 的 `MemTotal` 和 `MemAvailable`
+- 某项硬件不存在时对应 `available` 为 `false`；`system_poll_ms` 控制刷新频率，`updated_ms` 同样使用 `CLOCK_MONOTONIC` 毫秒。
+
 ## systemd 用户服务
 
 示例见 [`examples/cosmic-meta-osd-daemon.service`](examples/cosmic-meta-osd-daemon.service)。建议在 `graphical-session.target` 上启动，并设置 `ConditionEnvironment=WAYLAND_DISPLAY`。
@@ -164,6 +186,9 @@ https://github.com/aoterman12365/cosmic-meta-osd
 ```bash
 # 输出当前合成器的规范化工作区/窗口状态（暂存区工作区也包含在 workspaces 中）
 cosmic-meta-osd-daemon --dump
+
+# 输出一次当前系统指标快照
+cosmic-meta-osd-daemon --dump-system
 
 # 强制指定 provider
 cosmic-meta-osd-daemon --provider niri --dump
