@@ -26,6 +26,25 @@ impl Provider for MangoProvider {
         "mango"
     }
 
+    fn activate_workspace(&mut self, id: i64, name: &str) -> PResult<()> {
+        ensure_socket_env("mango-", ".sock", "MANGO_INSTANCE_SIGNATURE");
+        let tag = if id > 0 {
+            id
+        } else {
+            name.parse::<i64>().unwrap_or(1)
+        };
+        let mask = 1i64 << ((tag - 1).clamp(0, 30) as u32);
+        let arg = format!("view,{mask}");
+        let out = Command::new("mmsg")
+            .args(["dispatch", &arg])
+            .output()
+            .map_err(|e| format!("mmsg dispatch {arg}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("mmsg dispatch {arg} failed"));
+        }
+        Ok(())
+    }
+
     fn fetch(&mut self) -> PResult<Snapshot> {
         ensure_socket_env("mango-", ".sock", "MANGO_INSTANCE_SIGNATURE");
         let tags = run_json(&["get", "all-tags"])?;

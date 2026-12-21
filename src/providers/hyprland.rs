@@ -22,6 +22,18 @@ impl Provider for HyprlandProvider {
         "hyprland"
     }
 
+    fn activate_workspace(&mut self, id: i64, name: &str) -> PResult<()> {
+        let target = if !name.is_empty() { name.to_string() } else { id.to_string() };
+        let out = Command::new("hyprctl")
+            .args(["dispatch", "workspace", &target])
+            .output()
+            .map_err(|e| format!("hyprctl dispatch workspace {target}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("hyprctl dispatch workspace {target} failed"));
+        }
+        Ok(())
+    }
+
     fn fetch(&mut self) -> PResult<Snapshot> {
         let ws_root = run_json("workspaces")?;
         let active = run_json("activeworkspace").ok();

@@ -103,6 +103,7 @@ cargo test
 - `icons.json` — `app_id -> PNG 绝对路径` 映射及图标元数据
 - `icons/icon-<hash>.png` — 预渲染 RGBA 图标（哈希包含 `app_id|icon_path|icon_px`，主题/尺寸变化不会与旧缓存冲突）
 - `system.json` — 系统指标：电池百分比、温度（°C）、CPU 百分比、内存百分比
+- `control.sock` — 前端动作通道：接收 `activate_workspace` / `refresh` 请求并按当前 provider 切换工作区
 
 `state.json`：
 
@@ -186,6 +187,17 @@ cargo test
 - CPU：`/proc/stat` 差值计算
 - 内存：`/proc/meminfo` 的 `MemTotal` 和 `MemAvailable`
 - 某项硬件不存在时对应 `available` 为 `false`；`system_poll_ms` 控制刷新频率，`updated_ms` 同样使用 `CLOCK_MONOTONIC` 毫秒。
+
+### `control.sock`
+
+权限 `0600` 的 Unix domain socket，前端通过 JSON 行发送通用动作，后端交给当前 provider 执行：
+
+```json
+{"action":"activate_workspace","id":2,"name":"2"}
+{"action":"refresh"}
+```
+
+provider 实现：COSMIC 通过 `ext-workspace-v1` 的 `activate` 请求；niri 使用 `niri msg action focus-workspace`；sway/scroll 使用 `swaymsg/scrollmsg workspace`；Hyprland 使用 `hyprctl dispatch workspace`；mango 使用 `mmsg dispatch view,<mask>`。前端不包含任何合成器专属代码。
 
 ## 🛠 systemd 用户服务
 

@@ -10,6 +10,19 @@ impl Provider for NiriProvider {
         "niri"
     }
 
+    fn activate_workspace(&mut self, id: i64, name: &str) -> PResult<()> {
+        ensure_socket_env("niri.", ".sock", "NIRI_SOCKET");
+        let target = if !name.is_empty() { name.to_string() } else { id.to_string() };
+        let out = Command::new("niri")
+            .args(["msg", "action", "focus-workspace", &target])
+            .output()
+            .map_err(|e| format!("niri focus-workspace {target}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("niri focus-workspace {target} failed"));
+        }
+        Ok(())
+    }
+
     fn fetch(&mut self) -> PResult<Snapshot> {
         ensure_socket_env("niri.", ".sock", "NIRI_SOCKET");
         let ws_out = Command::new("niri")

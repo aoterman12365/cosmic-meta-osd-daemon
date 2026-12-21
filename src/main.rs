@@ -13,9 +13,11 @@ use crate::providers::{select_provider, Provider};
 use crate::state::{Snapshot, WorkspaceInfo};
 use crate::system::SystemSampler;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
+use std::time::Duration;
 use std::path::{Path, PathBuf};
 
 const EV_KEY: u16 = 1;
@@ -242,6 +244,7 @@ struct Daemon {
     icon_retry_at: i64,
     config_check_at: i64,
     inputs: Vec<InputDev>,
+    control: Option<UnixListener>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -263,7 +266,98 @@ fn config_stat(path: &Path) -> Option<ConfigStat> {
     })
 }
 
+fn setup_control(runtime: &Path, verbose: bool) -> Option<UnixListener> {
+    let path = runtime.join("control.sock");
+    let _ = fs::remove_file(&path);
+    match UnixListener::bind(&path) {
+        Ok(listener) => {
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            if let Err(e) = listener.set_nonblocking(true) {
+                if verbose {
+                    eprintln!("cosmic-meta-osd-daemon: control nonblocking failed: {e}");
+                }
+            }
+            Some(listener)
+        }
+        Err(e) => {
+            if verbose {
+                eprintln!("cosmic-meta-osd-daemon: control socket failed: {e}");
+            }
+            None
+        }
+    }
+}
+
 impl Daemon {
+    fn process_control(&mut self) {
+        let mut requests: Vec<String> = Vec::new();
+        if let Some(listener) = &self.control {
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+                        let _ = stream.set_nonblocking(false);
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        loop {
+                            match stream.read(&mut tmp) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    buf.extend_from_slice(&tmp[..n]);
+                                    if buf.len() >= 8192 || buf.contains(&b'\n') {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        if let Ok(text) = String::from_utf8(buf) {
+                            for line in text.lines() {
+                                let line = line.trim();
+                                if !line.is_empty() {
+                                    requests.push(line.to_string());
+                                }
+                            }
+                        }
+                        let _ = stream.write_all(b"ok\n");
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(_) => break,
+                }
+            }
+        }
+        for line in requests {
+            self.handle_control_request(&line);
+        }
+    }
+
+    fn handle_control_request(&mut self, line: &str) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            log(&format!("control: invalid json: {line}"));
+            return;
+        };
+        let action = crate::json_util::j_str(&v, "action").unwrap_or("");
+        match action {
+            "refresh" => {
+                self.fetch_and_apply();
+                self.write_state(false);
+            }
+            "activate_workspace" => {
+                let id = crate::json_util::j_i64(&v, "id", 0);
+                let name = crate::json_util::j_str(&v, "name").unwrap_or("").to_string();
+                match self.provider.activate_workspace(id, &name) {
+                    Ok(()) => {
+                        log(&format!("control: activate workspace id={id} name={name}"));
+                        self.fetch_and_apply();
+                        self.write_state(false);
+                    }
+                    Err(e) => log(&format!("control: activate workspace failed: {e}")),
+                }
+            }
+            other => log(&format!("control: unknown action {other}")),
+        }
+    }
+
     fn ensure_icons(&mut self) {
         if !self.snapshot_valid {
             return;
@@ -498,6 +592,16 @@ impl Daemon {
             } else {
                 None
             };
+            let control_idx = if let Some(listener) = &self.control {
+                pfds.push(libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                Some(pfds.len() - 1)
+            } else {
+                None
+            };
             let input_start = pfds.len();
             for d in &self.inputs {
                 pfds.push(libc::pollfd { fd: d.fd, events: libc::POLLIN, revents: 0 });
@@ -520,6 +624,11 @@ impl Daemon {
                     continue;
                 }
                 break;
+            }
+            if let Some(ci) = control_idx {
+                if pfds[ci].revents & libc::POLLIN != 0 {
+                    self.process_control();
+                }
             }
             if let Some(wi) = wake_idx {
                 if pfds[wi].revents & libc::POLLIN != 0 {
@@ -624,6 +733,7 @@ fn main() {
     let cfg = load_config(&cfg_path);
     let icon_resolver = IconResolver::new(&runtime, cfg);
     let provider_wake = provider.wake_fd();
+    let control = setup_control(&runtime, verbose());
     let mut daemon = Daemon {
         provider,
         provider_wake,
@@ -648,6 +758,7 @@ fn main() {
         icon_retry_at: 0,
         config_check_at: 0,
         inputs: Vec::new(),
+        control,
     };
     log(&format!(
         "provider={} runtime={} config={}",

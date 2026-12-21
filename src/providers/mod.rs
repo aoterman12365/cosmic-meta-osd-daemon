@@ -15,6 +15,9 @@ pub trait Provider: Send {
         Ok(())
     }
     fn fetch(&mut self) -> PResult<Snapshot>;
+    fn activate_workspace(&mut self, _id: i64, _name: &str) -> PResult<()> {
+        Err("workspace activation unsupported".into())
+    }
     fn wake_fd(&self) -> Option<RawFd> {
         None
     }

@@ -103,6 +103,7 @@ Files:
 - `icons.json` — `app_id -> absolute PNG path` map plus icon metadata
 - `icons/icon-<hash>.png` — pre-rendered RGBA icons (hash includes `app_id|icon_path|icon_px` so theme/size changes never collide with stale cache)
 - `system.json` — system metrics: battery percent, temperature (°C), CPU percent, memory percent
+- `control.sock` — frontend action channel: accepts `activate_workspace` / `refresh` requests and dispatches them through the active provider
 
 `state.json`:
 
@@ -186,6 +187,17 @@ Files:
 - CPU: delta from `/proc/stat`
 - Memory: `MemTotal` and `MemAvailable` from `/proc/meminfo`
 - Missing hardware sets the corresponding `available` to `false`; `system_poll_ms` controls the refresh interval and `updated_ms` also uses `CLOCK_MONOTONIC` milliseconds.
+
+### `control.sock`
+
+A `0600` Unix domain socket accepting newline-delimited JSON actions from the frontend; the daemon dispatches them through the active provider:
+
+```json
+{"action":"activate_workspace","id":2,"name":"2"}
+{"action":"refresh"}
+```
+
+Provider mappings: COSMIC uses the `ext-workspace-v1` `activate` request; niri uses `niri msg action focus-workspace`; sway/scroll use `swaymsg/scrollmsg workspace`; Hyprland uses `hyprctl dispatch workspace`; mango uses `mmsg dispatch view,<mask>`. The frontend contains no compositor-specific code.
 
 ## 🛠 systemd User Service
 

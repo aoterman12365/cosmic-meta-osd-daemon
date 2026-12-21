@@ -4,7 +4,7 @@ use crate::protocols::toplevel_info::v1::client::{
 };
 use crate::state::{Snapshot, WindowInfo, WorkspaceInfo};
 use std::ffi::CString;
-use std::os::fd::{AsFd, FromRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, RawFd};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -119,6 +119,8 @@ struct Shared {
 pub struct CosmicProvider {
     shared: Arc<(Mutex<Shared>, Condvar)>,
     wake_fd: RawFd,
+    cmd_fd: RawFd,
+    cmd_queue: Arc<Mutex<Vec<(i64, String)>>>,
     started: bool,
 }
 
@@ -126,6 +128,11 @@ impl CosmicProvider {
     pub fn new() -> Option<Self> {
         let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         if fd < 0 {
+            return None;
+        }
+        let cmd_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        if cmd_fd < 0 {
+            unsafe { libc::close(fd) };
             return None;
         }
         Some(Self {
@@ -138,6 +145,8 @@ impl CosmicProvider {
                 Condvar::new(),
             )),
             wake_fd: fd,
+            cmd_fd,
+            cmd_queue: Arc::new(Mutex::new(Vec::new())),
             started: false,
         })
     }
@@ -147,6 +156,9 @@ impl Drop for CosmicProvider {
     fn drop(&mut self) {
         if self.wake_fd >= 0 {
             unsafe { libc::close(self.wake_fd) };
+        }
+        if self.cmd_fd >= 0 {
+            unsafe { libc::close(self.cmd_fd) };
         }
     }
 }
@@ -163,10 +175,12 @@ impl Provider for CosmicProvider {
         self.started = true;
         let shared = self.shared.clone();
         let wake_fd = self.wake_fd;
+        let cmd_fd = self.cmd_fd;
+        let cmd_queue = self.cmd_queue.clone();
         thread::Builder::new()
             .name("cosmic-wayland".into())
             .spawn(move || {
-                let _ = cosmic_thread(shared.clone(), wake_fd);
+                let _ = cosmic_thread(shared.clone(), wake_fd, cmd_fd, cmd_queue);
                 let (mu, cv) = &*shared;
                 let mut guard = mu.lock().unwrap();
                 guard.ready = true;
@@ -186,6 +200,14 @@ impl Provider for CosmicProvider {
             guard = new_guard;
         }
         Ok(guard.snapshot.clone())
+    }
+
+    fn activate_workspace(&mut self, id: i64, name: &str) -> PResult<()> {
+        if let Ok(mut q) = self.cmd_queue.lock() {
+            q.push((id, name.to_string()));
+        }
+        signal_wake(self.cmd_fd);
+        Ok(())
     }
 
     fn wake_fd(&self) -> Option<RawFd> {
@@ -256,7 +278,24 @@ fn force_commit(
     Ok(())
 }
 
-fn cosmic_thread(shared: Arc<(Mutex<Shared>, Condvar)>, wake_fd: RawFd) -> PResult<()> {
+fn drain_event_fd(fd: RawFd) {
+    let mut v: u64 = 0;
+    loop {
+        let n = unsafe {
+            libc::read(fd, &mut v as *mut u64 as *mut libc::c_void, 8)
+        };
+        if n != 8 {
+            break;
+        }
+    }
+}
+
+fn cosmic_thread(
+    shared: Arc<(Mutex<Shared>, Condvar)>,
+    wake_fd: RawFd,
+    cmd_fd: RawFd,
+    cmd_queue: Arc<Mutex<Vec<(i64, String)>>>,
+) -> PResult<()> {
     let conn = Connection::connect_to_env().map_err(|e| format!("wayland connect: {e}"))?;
     let (globals, mut queue) =
         registry_queue_init::<CosmicWayland>(&conn).map_err(|e| format!("registry init: {e}"))?;
@@ -302,7 +341,62 @@ fn cosmic_thread(shared: Arc<(Mutex<Shared>, Condvar)>, wake_fd: RawFd) -> PResu
     publish(&mut state, &shared, wake_fd);
 
     loop {
-        if let Err(e) = queue.blocking_dispatch(&mut state) {
+        let _ = queue.flush();
+        let read_guard = queue.prepare_read();
+        let wl_fd = read_guard.as_ref().map(|g| g.connection_fd().as_raw_fd());
+        let mut pfds: Vec<libc::pollfd> = Vec::new();
+        let wl_idx = if let Some(fd) = wl_fd {
+            pfds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+            Some(pfds.len() - 1)
+        } else {
+            None
+        };
+        pfds.push(libc::pollfd {
+            fd: cmd_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        let cmd_idx = pfds.len() - 1;
+        let ret = unsafe {
+            libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, -1)
+        };
+        if ret < 0 {
+            let err = std::io::Error::last_os_error();
+            drop(read_guard);
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("cosmic provider poll: {err}"));
+        }
+        if pfds[cmd_idx].revents & libc::POLLIN != 0 {
+            drain_event_fd(cmd_fd);
+            let cmds: Vec<(i64, String)> = {
+                let mut q = cmd_queue.lock().unwrap();
+                std::mem::take(&mut *q)
+            };
+            for (id, name) in cmds {
+                if let Err(e) = activate_cosmic_workspace(&mut state, id, &name) {
+                    eprintln!("cosmic provider activate failed: {e}");
+                }
+            }
+        }
+        let wl_ready = wl_idx
+            .map(|idx| pfds[idx].revents & libc::POLLIN != 0)
+            .unwrap_or(false);
+        if let Some(guard) = read_guard {
+            if wl_ready {
+                match guard.read() {
+                    Ok(_) => {}
+                    Err(wayland_client::backend::WaylandError::Io(e))
+                        if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => {
+                        eprintln!("cosmic provider read error: {e}");
+                        return Err(e.to_string());
+                    }
+                }
+            }
+        }
+        if let Err(e) = queue.dispatch_pending(&mut state) {
             eprintln!("cosmic provider dispatch error: {e}");
             return Err(e.to_string());
         }
@@ -311,6 +405,20 @@ fn cosmic_thread(shared: Arc<(Mutex<Shared>, Condvar)>, wake_fd: RawFd) -> PResu
             publish(&mut state, &shared, wake_fd);
         }
     }
+}
+
+fn activate_cosmic_workspace(state: &mut CosmicWayland, id: i64, name: &str) -> PResult<()> {
+    let mut wss: Vec<&WsState> = state.wss.iter().filter(|w| !w.removed).collect();
+    wss.sort_by(|a, b| a.coords.cmp(&b.coords).then_with(|| a.name.cmp(&b.name)));
+    for (idx, w) in wss.iter().enumerate() {
+        let matches_id = (idx + 1) as i64 == id;
+        let matches_name = !name.is_empty() && (w.name == name || (w.name.is_empty() && (idx + 1).to_string() == name));
+        if matches_id || matches_name {
+            w.handle.activate();
+            return Ok(());
+        }
+    }
+    Err(format!("COSMIC workspace not found: id={id} name={name}"))
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for CosmicWayland {

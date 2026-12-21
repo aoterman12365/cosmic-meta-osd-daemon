@@ -119,6 +119,19 @@ impl Provider for SwayProvider {
         "sway"
     }
 
+    fn activate_workspace(&mut self, id: i64, name: &str) -> PResult<()> {
+        let cmd = cmd_name();
+        let target = if !name.is_empty() { name.to_string() } else { id.to_string() };
+        let out = Command::new(cmd)
+            .args(["workspace", &target])
+            .output()
+            .map_err(|e| format!("{cmd} workspace {target}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("{cmd} workspace {target} failed"));
+        }
+        Ok(())
+    }
+
     fn fetch(&mut self) -> PResult<Snapshot> {
         let cmd = cmd_name();
         let ws_root = run_json(cmd, "get_workspaces")?;
