@@ -415,6 +415,9 @@ fn activate_cosmic_workspace(state: &mut CosmicWayland, id: i64, name: &str) -> 
         let matches_name = !name.is_empty() && (w.name == name || (w.name.is_empty() && (idx + 1).to_string() == name));
         if matches_id || matches_name {
             w.handle.activate();
+            if let Some(manager) = &state.ws_manager {
+                manager.commit();
+            }
             return Ok(());
         }
     }
@@ -475,7 +478,7 @@ impl Dispatch<ext_workspace_manager_v1::ExtWorkspaceManagerV1, ()> for CosmicWay
             ext_workspace_manager_v1::Event::Done => {
                 state.ws_done = true;
                 state.dirty = true;
-                manager.commit();
+                let _ = manager;
             }
             ext_workspace_manager_v1::Event::Finished => {}
             _ => {}
