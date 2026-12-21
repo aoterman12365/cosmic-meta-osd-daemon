@@ -1,42 +1,55 @@
 # cosmic-meta-osd-daemon
 
+**为 cosmic-meta-osd 提供跨合成器状态、图标与系统指标的后端引擎。**
+
 中文 | [English](README.md)
 
-[`cosmic-meta-osd`](https://github.com/aoterman12365/cosmic-meta-osd) 的后端守护进程，用 Rust 编写。负责采集合成器工作区/窗口/暂存区状态、监听 evdev Meta 键、解析应用图标，并在 `$XDG_RUNTIME_DIR/cosmic-meta-osd/` 下发布只读运行时协议文件。
+![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white)
+![Wayland](https://img.shields.io/badge/Wayland-COSMIC%20%7C%20niri%20%7C%20sway%20%7C%20Hyprland-2ea44f)
+![Nix Flake](https://img.shields.io/badge/Nix-flake-5277C3?logo=nixos&logoColor=white)
+![License](https://img.shields.io/badge/license-MIT-blue)
+
+<p align="center">
+  <img src="docs/screenshot.png" alt="cosmic-meta-osd-daemon 驱动的前端效果" width="880" />
+</p>
+
+> 单个内置全部 provider 的 Rust 二进制，零 `.so` 插件；提供原子写入的 `state.json` / `icons.json` / `system.json` 运行时协议。
+
+[`cosmic-meta-osd`](https://github.com/aoterman12365/cosmic-meta-osd) 的后端守护进程，用 Rust 编写。负责采集合成器工作区 / 窗口 / 暂存区状态、监听 evdev Meta 键、解析应用图标、采样系统指标，并在 `$XDG_RUNTIME_DIR/cosmic-meta-osd/` 下发布只读运行时协议文件。
 
 前端只读取生成的输出文件；其他面板、applet 或脚本也可以复用同一套状态文件。
 
-## 功能
+## ✨ 功能亮点
 
-- 内置 Rust provider 模块（不再是 `.so` 插件）：
+- 🧠 **内置 Rust providers**（不再是 `.so` 插件）：
   - `cosmic` — 使用 `wayland-client` + 本地协议 XML 生成的绑定，在后台 Wayland 连接上流式接收 `ext-workspace-v1` + `ext-foreign-toplevel-list-v1` + `cosmic-toplevel-info-unstable-v1` 变化
   - `niri` — `niri msg --json workspaces/windows`（自动发现 `$XDG_RUNTIME_DIR/niri.*.sock`）
   - `sway` — `swaymsg -t get_workspaces/get_tree`，同时兼容 scroll（`scroll-ipc.*.sock`、`scrollmsg`）
   - `hyprland` — `hyprctl -j workspaces/activeworkspace/clients`，`special:*` 窗口归入 `scratchpad`
   - `mango` — `mmsg get all-tags/all-monitors/all-clients`，scratchpad 窗口归入 `scratchpad`
-- 暂存区窗口采集：不是单独的协议字段，而是作为一个普通工作区条目追加到 `state.json.workspaces`，工作区名称由 `backend.json` 的 `scratchpad_name` 配置（默认 `scratch`，例如可设为 `暂存`）：
+- 🗂 **暂存区统一输出**：不是单独的协议字段，而是作为一个普通工作区条目追加到 `state.json.workspaces`，工作区名称由 `backend.json` 的 `scratchpad_name` 配置（默认 `scratch`，例如可设为 `暂存`）：
   - sway/scroll：`__i3_scratch` 工作区
   - Hyprland：`special:*` 工作区
   - mango：`is_scratchpad` / `is_namedscratchpad`
   - COSMIC / niri：协议没有通用 scratchpad 概念，保持为空数组
-- 根据 `XDG_CURRENT_DESKTOP`、环境变量和 runtime socket 自动选择 provider
-- 监听 evdev 的 Meta 按下/松开（兼容 kanata 等改键工具的虚拟键盘输出）
-- 解析 `.desktop` 与图标主题；支持配置生成的图标尺寸和图标主题
-- 使用 `resvg` + `tiny-skia` + `image` 纯 Rust 解析/渲染 SVG/PNG/JPEG 图标，每个图标只预渲染一次 PNG 并缓存
-- 通过 `write(tmp) + rename()` 原子更新状态文件，方便 inotify 监听
-- 目录权限 `0700`、文件权限 `0600`
-- Meta 按住期间持续刷新心跳时间戳；守护进程异常退出后前端可自动隐藏旧 OSD
-- 持续采集系统指标（电池、温度、CPU、内存）并原子写入 `system.json`，供前端 system widget 显示
-- 约 1 秒内热加载 `backend.json`
+- 🔎 根据 `XDG_CURRENT_DESKTOP`、环境变量和 runtime socket 自动选择 provider
+- ⌨️ **evdev Meta 监听**：兼容 kanata 等改键工具的虚拟键盘输出
+- 🖼 **图标解析与缓存**：解析 `.desktop` 与图标主题，支持配置图标尺寸/主题
+  - 纯 Rust `resvg` + `tiny-skia` + `image` 解析/渲染 SVG/PNG/JPEG，每个图标只预渲染一次 PNG 并缓存
+- ⚡ **原子更新**：`write(tmp) + rename()` 更新状态文件，方便 inotify 监听
+- 🔒 目录权限 `0700`、文件权限 `0600`
+- 💓 **心跳与过期保护**：Meta 按住期间持续刷新时间戳；守护进程异常退出后前端自动隐藏旧 OSD
+- 📊 **系统指标采样**：电池、温度、CPU、内存定时采样并写入 `system.json`，供前端 system widget 显示
+- 🎛 **配置热加载**：约 1 秒内热加载 `backend.json`
 
-## 依赖
+## 📦 依赖
 
 - 打包构建需要启用 flakes 的 Nix（也可以直接 `cargo build`）
 - Wayland 会话；使用 niri/sway/scroll/Hyprland/mango 时，对应 CLI 工具需要在 `PATH` 中
 - 监听 Meta 需要用户能读取 `/dev/input/event*`（通常在 `input` 组）
 - COSMIC provider 需要合成器提供 `ext-workspace-v1`、`ext-foreign-toplevel-list-v1` 和 `zcosmic_toplevel_info_v1`
 
-## 使用 Nix flake
+## 🚀 快速开始（Nix Flake）
 
 ```bash
 # 构建
@@ -60,7 +73,7 @@ cargo build
 cargo test
 ```
 
-## 配置
+## ⚙️ 配置
 
 配置路径：`~/.config/cosmic-meta-osd/backend.json`  
 可用 `COSMIC_META_OSD_BACKEND_CONFIG=/path/to/backend.json` 覆盖。
@@ -77,7 +90,7 @@ cargo test
 
 修改 `icon_px`、`icon_theme` 或 `fallback_themes` 后会清理旧缓存、重新渲染 PNG 并更新 `icons.json`；修改 `scratchpad_name` 会直接重写 `state.json`。前端都会自动重新加载。
 
-## 运行时输出
+## 📡 运行时输出
 
 默认 runtime 目录：`$XDG_RUNTIME_DIR/cosmic-meta-osd`  
 测试时可用 `COSMIC_META_OSD_RUNTIME_DIR=/tmp/...` 覆盖。
@@ -174,14 +187,14 @@ cargo test
 - 内存：`/proc/meminfo` 的 `MemTotal` 和 `MemAvailable`
 - 某项硬件不存在时对应 `available` 为 `false`；`system_poll_ms` 控制刷新频率，`updated_ms` 同样使用 `CLOCK_MONOTONIC` 毫秒。
 
-## systemd 用户服务
+## 🛠 systemd 用户服务
 
 示例见 [`examples/cosmic-meta-osd-daemon.service`](examples/cosmic-meta-osd-daemon.service)。建议在 `graphical-session.target` 上启动，并设置 `ConditionEnvironment=WAYLAND_DISPLAY`。
 
 前端 `cosmic-meta-osd` 是独立仓库：
 https://github.com/aoterman12365/cosmic-meta-osd
 
-## 调试
+## 🔍 调试
 
 ```bash
 # 输出当前合成器的规范化工作区/窗口状态（暂存区工作区也包含在 workspaces 中）
@@ -200,6 +213,10 @@ cosmic-meta-osd-daemon -v
 
 运行时也可以用 `COSMIC_META_OSD_PROVIDER` 强制指定 provider。
 
-## 许可证
+## 📄 许可证
 
 MIT — 见 [LICENSE](LICENSE)。
+
+---
+
+> 🤖 本项目的代码由 AI 生成。
