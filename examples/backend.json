@@ -1,0 +1,5 @@
+{
+  "icon_px": 64,
+  "icon_theme": "",
+  "fallback_themes": ["hicolor", "Adwaita", "Cosmic", "Papirus", "breeze", "breeze-dark"]
+}
