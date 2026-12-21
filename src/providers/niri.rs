@@ -71,6 +71,9 @@ impl Provider for NiriProvider {
                     windows: Vec::new(),
                 });
             }
+            // niri msg --json workspaces is not guaranteed to be ordered by idx.
+            snap.workspaces
+                .sort_by(|a, b| a.index.cmp(&b.index).then_with(|| a.id.cmp(&b.id)));
         }
         if let Some(arr) = win_json.as_array() {
             for o in arr {
