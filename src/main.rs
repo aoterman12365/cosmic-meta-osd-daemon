@@ -203,6 +203,7 @@ fn materialized_workspaces(snapshot: &Snapshot, cfg: &BackendConfig) -> Vec<Work
     let mut out = snapshot.workspaces.clone();
     if !snapshot.scratchpad.is_empty() {
         let next_id = out.iter().map(|w| w.id).max().unwrap_or(0).saturating_add(1);
+        let next_index = out.iter().map(|w| w.index).max().unwrap_or(0).saturating_add(1);
         let name = if cfg.scratchpad_name.is_empty() {
             "scratch".to_string()
         } else {
@@ -210,6 +211,7 @@ fn materialized_workspaces(snapshot: &Snapshot, cfg: &BackendConfig) -> Vec<Work
         };
         out.push(WorkspaceInfo {
             id: next_id,
+            index: next_index,
             name,
             active: false,
             urgent: false,

@@ -100,9 +100,11 @@ impl Provider for MangoProvider {
                 if let Some(list) = j_arr(entry, "tags") {
                     for (j, t) in list.iter().enumerate() {
                         let idx = j_i64(t, "index", j as i64 + 1);
+                        let name = j_str(t, "name").unwrap_or("").to_string();
                         snap.workspaces.push(WorkspaceInfo {
                             id: idx,
-                            name: idx.to_string(),
+                            index: idx,
+                            name,
                             active: j_bool(t, "is_active", false),
                             urgent: j_bool(t, "is_urgent", false),
                             hidden: false,

@@ -118,6 +118,7 @@ cargo test
   "workspaces": [
     {
       "id": 1,
+      "index": 1,
       "name": "1",
       "active": true,
       "urgent": false,
@@ -136,6 +137,7 @@ cargo test
     }
     {
       "id": 3,
+      "index": 3,
       "name": "scratch",
       "active": false,
       "urgent": false,
@@ -155,7 +157,7 @@ cargo test
 }
 ```
 
-`updated_ms` 使用 `CLOCK_MONOTONIC` 毫秒。`meta_held` 为 true 时守护进程每秒刷新一次 `updated_ms` 作为心跳。暂存区窗口作为一个普通工作区追加在 `workspaces` 末尾（只有存在暂存窗口时才出现），前端使用与其它工作区完全相同的 pill 代码渲染；前端不区分工作区与暂存区。
+`workspaces[]` 中 `index` 是与 provider 无关的 1-based 工作区序号，`name` 是合成器返回的原始工作区名称（可能为空），`id` 用于后端 provider 激活工作区。`updated_ms` 使用 `CLOCK_MONOTONIC` 毫秒。`meta_held` 为 true 时守护进程每秒刷新一次 `updated_ms` 作为心跳。暂存区窗口作为一个普通工作区追加在 `workspaces` 末尾（只有存在暂存窗口时才出现），前端使用与其它工作区完全相同的 pill 代码渲染；前端不区分工作区与暂存区。
 
 `icons.json`：
 

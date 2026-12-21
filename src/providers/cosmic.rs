@@ -83,10 +83,10 @@ impl CosmicWayland {
         wss.sort_by(|a, b| a.coords.cmp(&b.coords).then_with(|| a.name.cmp(&b.name)));
         let mut snap = Snapshot::default();
         for (idx, w) in wss.iter().enumerate() {
-            let name = if w.name.is_empty() { (idx + 1).to_string() } else { w.name.clone() };
             let mut ws = WorkspaceInfo {
                 id: (idx + 1) as i64,
-                name,
+                index: (idx + 1) as i64,
+                name: w.name.clone(),
                 active: w.state_bits & 1 != 0,
                 urgent: w.state_bits & 2 != 0,
                 hidden: w.state_bits & 4 != 0,

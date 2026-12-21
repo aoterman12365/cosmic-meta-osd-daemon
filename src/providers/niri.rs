@@ -60,11 +60,10 @@ impl Provider for NiriProvider {
             for (i, o) in arr.iter().enumerate() {
                 let id = j_i64(o, "id", (i + 1) as i64);
                 let idx = j_i64(o, "idx", i as i64 + 1);
-                let name = j_str(o, "name")
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| idx.to_string());
+                let name = j_str(o, "name").map(|s| s.to_string()).unwrap_or_default();
                 snap.workspaces.push(WorkspaceInfo {
                     id,
+                    index: idx,
                     name,
                     active: j_bool(o, "is_active", false) || j_bool(o, "is_focused", false),
                     urgent: j_bool(o, "is_urgent", false),

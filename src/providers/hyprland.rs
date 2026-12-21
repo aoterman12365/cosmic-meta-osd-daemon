@@ -59,11 +59,11 @@ impl Provider for HyprlandProvider {
                     continue;
                 }
                 let name = j_str(o, "name")
-                    .filter(|s| !s.is_empty())
                     .map(|s| s.to_string())
-                    .unwrap_or_else(|| id.to_string());
+                    .unwrap_or_default();
                 snap.workspaces.push(WorkspaceInfo {
                     id,
+                    index: 0,
                     name,
                     active: if active_id >= 0 { id == active_id } else { i == 0 },
                     urgent: false,
@@ -73,6 +73,9 @@ impl Provider for HyprlandProvider {
             }
         }
         snap.workspaces.sort_by_key(|w| w.id);
+        for (i, ws) in snap.workspaces.iter_mut().enumerate() {
+            ws.index = i as i64 + 1;
+        }
         if let Some(clients) = clients {
             if let Some(arr) = clients.as_array() {
                 for o in arr {

@@ -118,6 +118,7 @@ Files:
   "workspaces": [
     {
       "id": 1,
+      "index": 1,
       "name": "1",
       "active": true,
       "urgent": false,
@@ -136,6 +137,7 @@ Files:
     }
     {
       "id": 3,
+      "index": 3,
       "name": "scratch",
       "active": false,
       "urgent": false,
@@ -155,7 +157,7 @@ Files:
 }
 ```
 
-`updated_ms` uses `CLOCK_MONOTONIC` milliseconds. While `meta_held` is true the daemon refreshes `updated_ms` once per second as a heartbeat. Scratchpad windows are appended as a normal workspace entry in `workspaces` (only when non-empty); the frontend renders them with the exact same workspace pill code and has no special scratchpad handling.
+In `workspaces[]`, `index` is a provider-independent 1-based workspace ordinal, `name` is the raw workspace name reported by the compositor (may be empty), and `id` is the provider-specific identifier used to activate the workspace. `updated_ms` uses `CLOCK_MONOTONIC` milliseconds. While `meta_held` is true the daemon refreshes `updated_ms` once per second as a heartbeat. Scratchpad windows are appended as a normal workspace entry in `workspaces` (only when non-empty); the frontend renders them with the exact same workspace pill code and has no special scratchpad handling.
 
 `icons.json`:
 

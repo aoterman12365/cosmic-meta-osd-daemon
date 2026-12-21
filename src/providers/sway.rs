@@ -155,9 +155,10 @@ impl Provider for SwayProvider {
         if let Some(arr) = ws_root.as_array() {
             for (i, o) in arr.iter().enumerate() {
                 let num = j_i64(o, "num", i as i64 + 1);
-                let name = j_str(o, "name").map(|s| s.to_string()).unwrap_or_else(|| num.to_string());
+                let name = j_str(o, "name").map(|s| s.to_string()).unwrap_or_default();
                 snap.workspaces.push(WorkspaceInfo {
                     id: num,
+                    index: i as i64 + 1,
                     name,
                     active: j_bool(o, "focused", false),
                     urgent: j_bool(o, "urgent", false),

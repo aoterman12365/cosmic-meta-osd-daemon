@@ -15,6 +15,8 @@ pub struct WindowInfo {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceInfo {
     pub id: i64,
+    #[serde(default)]
+    pub index: i64,
     pub name: String,
     pub active: bool,
     pub urgent: bool,
