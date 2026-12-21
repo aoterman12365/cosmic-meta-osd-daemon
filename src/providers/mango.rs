@@ -45,6 +45,19 @@ impl Provider for MangoProvider {
         Ok(())
     }
 
+    fn focus_window(&mut self, id: &str) -> PResult<()> {
+        ensure_socket_env("mango-", ".sock", "MANGO_INSTANCE_SIGNATURE");
+        let client_arg = format!("client,{id}");
+        let out = Command::new("mmsg")
+            .args(["dispatch", "focusid", &client_arg])
+            .output()
+            .map_err(|e| format!("mmsg dispatch focusid {client_arg}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("mmsg dispatch focusid {client_arg} failed"));
+        }
+        Ok(())
+    }
+
     fn fetch(&mut self) -> PResult<Snapshot> {
         ensure_socket_env("mango-", ".sock", "MANGO_INSTANCE_SIGNATURE");
         let tags = run_json(&["get", "all-tags"])?;
@@ -110,7 +123,9 @@ impl Provider for MangoProvider {
                     }
                     let appid = j_str(c, "appid").unwrap_or("unknown").to_string();
                     let title = j_str(c, "title").unwrap_or("").to_string();
+                    let cid = j_i64(c, "id", 0).to_string();
                     let win = WindowInfo {
+                        id: if cid == "0" { String::new() } else { cid },
                         app_id: appid,
                         title,
                         minimized: j_bool(c, "is_minimized", false),

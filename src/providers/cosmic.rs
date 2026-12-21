@@ -2,6 +2,7 @@ use super::{PResult, Provider};
 use crate::protocols::toplevel_info::v1::client::{
     zcosmic_toplevel_handle_v1, zcosmic_toplevel_info_v1,
 };
+use crate::protocols::toplevel_management::v1::client::zcosmic_toplevel_manager_v1;
 use crate::state::{Snapshot, WindowInfo, WorkspaceInfo};
 use std::ffi::CString;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, RawFd};
@@ -10,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{
     delegate_noop, event_created_child, Connection, Dispatch, QueueHandle,
@@ -39,6 +40,7 @@ struct WsState {
 struct TlState {
     foreign: ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
     cosmic: Option<zcosmic_toplevel_handle_v1::ZcosmicToplevelHandleV1>,
+    identifier: String,
     app_id: String,
     title: String,
     closed: bool,
@@ -58,6 +60,8 @@ struct CosmicWayland {
     ws_manager: Option<ext_workspace_manager_v1::ExtWorkspaceManagerV1>,
     toplevel_list: Option<ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1>,
     toplevel_info: Option<zcosmic_toplevel_info_v1::ZcosmicToplevelInfoV1>,
+    toplevel_manager: Option<zcosmic_toplevel_manager_v1::ZcosmicToplevelManagerV1>,
+    seat: Option<wl_seat::WlSeat>,
     wss: Vec<WsState>,
     tls: Vec<TlState>,
     ws_done: bool,
@@ -96,6 +100,7 @@ impl CosmicWayland {
                     continue;
                 }
                 ws.windows.push(WindowInfo {
+                    id: t.identifier.clone(),
                     app_id: if t.app_id.is_empty() { "unknown".into() } else { t.app_id.clone() },
                     title: t.title.clone(),
                     minimized: t.minimized,
@@ -116,11 +121,16 @@ struct Shared {
     version: u64,
 }
 
+enum CosmicCommand {
+    ActivateWorkspace { id: i64, name: String },
+    FocusWindow { id: String },
+}
+
 pub struct CosmicProvider {
     shared: Arc<(Mutex<Shared>, Condvar)>,
     wake_fd: RawFd,
     cmd_fd: RawFd,
-    cmd_queue: Arc<Mutex<Vec<(i64, String)>>>,
+    cmd_queue: Arc<Mutex<Vec<CosmicCommand>>>,
     started: bool,
 }
 
@@ -204,7 +214,18 @@ impl Provider for CosmicProvider {
 
     fn activate_workspace(&mut self, id: i64, name: &str) -> PResult<()> {
         if let Ok(mut q) = self.cmd_queue.lock() {
-            q.push((id, name.to_string()));
+            q.push(CosmicCommand::ActivateWorkspace {
+                id,
+                name: name.to_string(),
+            });
+        }
+        signal_wake(self.cmd_fd);
+        Ok(())
+    }
+
+    fn focus_window(&mut self, id: &str) -> PResult<()> {
+        if let Ok(mut q) = self.cmd_queue.lock() {
+            q.push(CosmicCommand::FocusWindow { id: id.to_string() });
         }
         signal_wake(self.cmd_fd);
         Ok(())
@@ -294,7 +315,7 @@ fn cosmic_thread(
     shared: Arc<(Mutex<Shared>, Condvar)>,
     wake_fd: RawFd,
     cmd_fd: RawFd,
-    cmd_queue: Arc<Mutex<Vec<(i64, String)>>>,
+    cmd_queue: Arc<Mutex<Vec<CosmicCommand>>>,
 ) -> PResult<()> {
     let conn = Connection::connect_to_env().map_err(|e| format!("wayland connect: {e}"))?;
     let (globals, mut queue) =
@@ -307,6 +328,8 @@ fn cosmic_thread(
         ws_manager: globals.bind(&qh, 1..=1, ()).ok(),
         toplevel_list: globals.bind(&qh, 1..=1, ()).ok(),
         toplevel_info: globals.bind(&qh, 2..=3, ()).ok(),
+        toplevel_manager: globals.bind(&qh, 1..=4, ()).ok(),
+        seat: globals.bind(&qh, 1..=1, ()).ok(),
         wss: Vec::new(),
         tls: Vec::new(),
         ws_done: false,
@@ -370,13 +393,19 @@ fn cosmic_thread(
         }
         if pfds[cmd_idx].revents & libc::POLLIN != 0 {
             drain_event_fd(cmd_fd);
-            let cmds: Vec<(i64, String)> = {
+            let cmds: Vec<CosmicCommand> = {
                 let mut q = cmd_queue.lock().unwrap();
                 std::mem::take(&mut *q)
             };
-            for (id, name) in cmds {
-                if let Err(e) = activate_cosmic_workspace(&mut state, id, &name) {
-                    eprintln!("cosmic provider activate failed: {e}");
+            for cmd in cmds {
+                let res = match cmd {
+                    CosmicCommand::ActivateWorkspace { id, name } => {
+                        activate_cosmic_workspace(&mut state, id, &name)
+                    }
+                    CosmicCommand::FocusWindow { id } => activate_cosmic_window(&mut state, &id),
+                };
+                if let Err(e) = res {
+                    eprintln!("cosmic provider command failed: {e}");
                 }
             }
         }
@@ -424,6 +453,30 @@ fn activate_cosmic_workspace(state: &mut CosmicWayland, id: i64, name: &str) -> 
     Err(format!("COSMIC workspace not found: id={id} name={name}"))
 }
 
+fn activate_cosmic_window(state: &mut CosmicWayland, id: &str) -> PResult<()> {
+    if id.is_empty() {
+        return Err("empty window id".into());
+    }
+    let Some(t) = state
+        .tls
+        .iter()
+        .find(|t| !t.closed && t.identifier == id)
+    else {
+        return Err(format!("COSMIC window not found: id={id}"));
+    };
+    let Some(handle) = &t.cosmic else {
+        return Err("COSMIC toplevel handle unavailable".into());
+    };
+    let Some(manager) = &state.toplevel_manager else {
+        return Err("COSMIC toplevel manager unavailable".into());
+    };
+    let Some(seat) = &state.seat else {
+        return Err("wl_seat unavailable".into());
+    };
+    manager.activate(handle, seat);
+    Ok(())
+}
+
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for CosmicWayland {
     fn event(
         _state: &mut Self,
@@ -441,6 +494,19 @@ delegate_noop!(CosmicWayland: ignore wl_shm::WlShm);
 delegate_noop!(CosmicWayland: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(CosmicWayland: ignore wl_buffer::WlBuffer);
 delegate_noop!(CosmicWayland: ignore wl_surface::WlSurface);
+delegate_noop!(CosmicWayland: ignore wl_seat::WlSeat);
+
+impl Dispatch<zcosmic_toplevel_manager_v1::ZcosmicToplevelManagerV1, ()> for CosmicWayland {
+    fn event(
+        _state: &mut Self,
+        _proxy: &zcosmic_toplevel_manager_v1::ZcosmicToplevelManagerV1,
+        _event: zcosmic_toplevel_manager_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
 
 impl Dispatch<ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1, ()> for CosmicWayland {
     fn event(
@@ -552,6 +618,7 @@ impl Dispatch<ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1, ()> for Co
                 state.tls.push(TlState {
                     foreign: toplevel,
                     cosmic,
+                    identifier: String::new(),
                     app_id: String::new(),
                     title: String::new(),
                     closed: false,
@@ -609,7 +676,10 @@ impl Dispatch<ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1, ()> fo
                 t.app_id = app_id;
                 state.dirty = true;
             }
-            ext_foreign_toplevel_handle_v1::Event::Identifier { .. } => {}
+            ext_foreign_toplevel_handle_v1::Event::Identifier { identifier } => {
+                t.identifier = identifier;
+                state.dirty = true;
+            }
             _ => {}
         }
     }

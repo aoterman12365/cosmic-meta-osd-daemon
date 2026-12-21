@@ -342,6 +342,17 @@ impl Daemon {
                 self.fetch_and_apply();
                 self.write_state(false);
             }
+            "focus_window" => {
+                let id = crate::json_util::j_str(&v, "id").unwrap_or("").to_string();
+                match self.provider.focus_window(&id) {
+                    Ok(()) => {
+                        log(&format!("control: focus window id={id}"));
+                        self.fetch_and_apply();
+                        self.write_state(false);
+                    }
+                    Err(e) => log(&format!("control: focus window failed: {e}")),
+                }
+            }
             "activate_workspace" => {
                 let id = crate::json_util::j_i64(&v, "id", 0);
                 let name = crate::json_util::j_str(&v, "name").unwrap_or("").to_string();

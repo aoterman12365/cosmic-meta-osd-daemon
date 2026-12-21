@@ -124,6 +124,7 @@ cargo test
       "hidden": false,
       "windows": [
         {
+          "id": "window-identifier",
           "app_id": "foot",
           "title": "...",
           "minimized": false,
@@ -194,10 +195,15 @@ cargo test
 
 ```json
 {"action":"activate_workspace","id":2,"name":"2"}
+{"action":"focus_window","id":"window-identifier"}
 {"action":"refresh"}
 ```
 
-provider 实现：COSMIC 通过 `ext-workspace-v1` 的 `activate` 请求；niri 使用 `niri msg action focus-workspace`；sway/scroll 使用 `swaymsg/scrollmsg workspace`；Hyprland 使用 `hyprctl dispatch workspace`；mango 使用 `mmsg dispatch view,<mask>`。前端不包含任何合成器专属代码。
+provider 实现：
+- `activate_workspace`：COSMIC 用 `ext-workspace-v1` 的 `activate` + `commit`；niri 用 `niri msg action focus-workspace`；sway/scroll 用 `swaymsg/scrollmsg workspace`；Hyprland 用 `hyprctl dispatch workspace`；mango 用 `mmsg dispatch view,<mask>`
+- `focus_window`：COSMIC 用 `cosmic-toplevel-management-unstable-v1` 的 `activate(toplevel, seat)`；niri 用 `niri msg action focus-window --id`；sway/scroll 用 `[con_id=<id>] focus`；Hyprland 用 `hyprctl dispatch focuswindow address:<addr>`；mango 用 `mmsg dispatch focusid client,<id>`
+
+前端不包含任何合成器专属代码。
 
 ## 🛠 systemd 用户服务
 

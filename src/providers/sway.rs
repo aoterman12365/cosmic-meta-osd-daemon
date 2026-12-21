@@ -54,7 +54,9 @@ fn window_from_node(node: &Value) -> Option<WindowInfo> {
                 .map(|s| s.to_string())
         })
         .unwrap_or_else(|| "unknown".into());
+    let con_id = j_i64(node, "id", 0);
     Some(WindowInfo {
+        id: if con_id > 0 { con_id.to_string() } else { String::new() },
         app_id,
         title: j_str(node, "name").unwrap_or("").to_string(),
         minimized: false,
@@ -128,6 +130,19 @@ impl Provider for SwayProvider {
             .map_err(|e| format!("{cmd} workspace {target}: {e}"))?;
         if !out.status.success() {
             return Err(format!("{cmd} workspace {target} failed"));
+        }
+        Ok(())
+    }
+
+    fn focus_window(&mut self, id: &str) -> PResult<()> {
+        let cmd = cmd_name();
+        let command = format!("[con_id={id}] focus");
+        let out = Command::new(cmd)
+            .args(["-t", "command", &command])
+            .output()
+            .map_err(|e| format!("{cmd} {command}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("{cmd} {command} failed"));
         }
         Ok(())
     }

@@ -34,6 +34,18 @@ impl Provider for HyprlandProvider {
         Ok(())
     }
 
+    fn focus_window(&mut self, id: &str) -> PResult<()> {
+        let target = format!("address:{id}");
+        let out = Command::new("hyprctl")
+            .args(["dispatch", "focuswindow", &target])
+            .output()
+            .map_err(|e| format!("hyprctl dispatch focuswindow {target}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("hyprctl dispatch focuswindow {target} failed"));
+        }
+        Ok(())
+    }
+
     fn fetch(&mut self) -> PResult<Snapshot> {
         let ws_root = run_json("workspaces")?;
         let active = run_json("activeworkspace").ok();
@@ -72,12 +84,15 @@ impl Provider for HyprlandProvider {
                         .unwrap_or("unknown")
                         .to_string();
                     let title = j_str(o, "title").unwrap_or("").to_string();
+                    let address = j_str(o, "address").unwrap_or("").to_string();
+                    let focused = j_i64(o, "focusHistoryID", -1) == 0;
                     let win = WindowInfo {
+                        id: address,
                         app_id: class,
                         title,
                         minimized: j_bool(o, "hidden", false),
                         maximized: false,
-                        activated: false,
+                        activated: focused,
                         sticky: j_bool(o, "pinned", false),
                     };
                     if wid < 0 || wname.starts_with("special:") {

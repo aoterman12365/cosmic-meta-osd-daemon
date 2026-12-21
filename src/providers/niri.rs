@@ -23,6 +23,18 @@ impl Provider for NiriProvider {
         Ok(())
     }
 
+    fn focus_window(&mut self, id: &str) -> PResult<()> {
+        ensure_socket_env("niri.", ".sock", "NIRI_SOCKET");
+        let out = Command::new("niri")
+            .args(["msg", "action", "focus-window", "--id", id])
+            .output()
+            .map_err(|e| format!("niri focus-window --id {id}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("niri focus-window --id {id} failed"));
+        }
+        Ok(())
+    }
+
     fn fetch(&mut self) -> PResult<Snapshot> {
         ensure_socket_env("niri.", ".sock", "NIRI_SOCKET");
         let ws_out = Command::new("niri")
@@ -69,7 +81,9 @@ impl Provider for NiriProvider {
                 }
                 let app_id = j_str(o, "app_id").unwrap_or("unknown").to_string();
                 let title = j_str(o, "title").unwrap_or("").to_string();
+                let wid_str = j_i64(o, "id", 0).to_string();
                 let win = WindowInfo {
+                    id: if wid_str == "0" { String::new() } else { wid_str },
                     app_id,
                     title,
                     minimized: j_bool(o, "is_minimized", false),

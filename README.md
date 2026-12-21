@@ -124,6 +124,7 @@ Files:
       "hidden": false,
       "windows": [
         {
+          "id": "window-identifier",
           "app_id": "foot",
           "title": "...",
           "minimized": false,
@@ -194,10 +195,15 @@ A `0600` Unix domain socket accepting newline-delimited JSON actions from the fr
 
 ```json
 {"action":"activate_workspace","id":2,"name":"2"}
+{"action":"focus_window","id":"window-identifier"}
 {"action":"refresh"}
 ```
 
-Provider mappings: COSMIC uses the `ext-workspace-v1` `activate` request; niri uses `niri msg action focus-workspace`; sway/scroll use `swaymsg/scrollmsg workspace`; Hyprland uses `hyprctl dispatch workspace`; mango uses `mmsg dispatch view,<mask>`. The frontend contains no compositor-specific code.
+Provider mappings:
+- `activate_workspace`: COSMIC uses `ext-workspace-v1` `activate` + `commit`; niri uses `niri msg action focus-workspace`; sway/scroll use `swaymsg/scrollmsg workspace`; Hyprland uses `hyprctl dispatch workspace`; mango uses `mmsg dispatch view,<mask>`
+- `focus_window`: COSMIC uses `cosmic-toplevel-management-unstable-v1` `activate(toplevel, seat)`; niri uses `niri msg action focus-window --id`; sway/scroll use `[con_id=<id>] focus`; Hyprland uses `hyprctl dispatch focuswindow address:<addr>`; mango uses `mmsg dispatch focusid client,<id>`
+
+The frontend contains no compositor-specific code.
 
 ## 🛠 systemd User Service
 

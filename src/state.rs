@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowInfo {
+    #[serde(default)]
+    pub id: String,
     pub app_id: String,
     pub title: String,
     pub minimized: bool,

@@ -32,6 +32,19 @@ pub mod workspace {
     }
 }
 
+pub mod toplevel_management {
+    pub mod v1 {
+        wayland_protocol!(
+            "protocols/cosmic-toplevel-management-unstable-v1.xml",
+            [
+                crate::protocols::toplevel_info::v1,
+                crate::protocols::workspace::v1,
+                wayland_protocols::ext::workspace::v1
+            ]
+        );
+    }
+}
+
 pub mod toplevel_info {
     pub mod v1 {
         wayland_protocol!(
