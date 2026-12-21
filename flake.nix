@@ -1,5 +1,5 @@
 {
-  description = "Workspace/icon state daemon for cosmic-meta-osd with multi-WM provider plugins";
+  description = "Workspace/icon/scratchpad state daemon for cosmic-meta-osd with built-in Rust providers";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

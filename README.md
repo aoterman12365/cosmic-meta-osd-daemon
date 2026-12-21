@@ -1,76 +1,91 @@
 # cosmic-meta-osd-daemon
 
-[中文说明](README.zh-CN.md) | English
+[中文](README.zh-CN.md) | English
 
-Backend daemon for [`cosmic-meta-osd`](https://github.com/aoterman12365/cosmic-meta-osd). It owns compositor/input state collection and icon resolution, and publishes a small read-only text protocol in `$XDG_RUNTIME_DIR/cosmic-meta-osd/`.
+Rust backend daemon for [`cosmic-meta-osd`](https://github.com/aoterman12365/cosmic-meta-osd). It gathers compositor workspace/window/scratchpad state, listens for the evdev Meta key, resolves application icons, and publishes read-only runtime protocol files under `$XDG_RUNTIME_DIR/cosmic-meta-osd/`.
 
-The frontend only reads the generated files. Any panel/applet/script can also consume the same state files.
+The frontend only reads the generated files; other panels, applets or scripts can reuse the same state files.
 
 ## Features
 
-- Multi-compositor provider plugins (shared objects, loaded with `dlopen`):
-  - `provider-cosmic.so` — COSMIC `ext-workspace-v1` + `ext-foreign-toplevel-list-v1` + `cosmic-toplevel-info-unstable-v1`, streamed on a background Wayland connection
-  - `provider-niri.so` — `niri msg --json workspaces/windows` (discovers `NIRI_SOCKET` from `$XDG_RUNTIME_DIR/niri.*.sock`)
-  - `provider-sway.so` — `swaymsg -t get_workspaces/get_tree`; also supports scroll (`scroll-ipc.*.sock`, `scrollmsg`)
-  - `provider-hyprland.so` — `hyprctl -j workspaces/activeworkspace/clients`
-  - `provider-mango.so` — `mmsg get all-tags/all-monitors/all-clients`
-- Automatic provider detection from `XDG_CURRENT_DESKTOP`, environment variables and runtime sockets
-- evdev Meta press/release monitoring (works with kanata/other remappers' virtual keyboard output)
-- Desktop entry + icon theme resolution with configurable generated icon size and theme
-- Pre-renders icons to PNG once (44/64/... px configurable) and caches them in the runtime directory
-- Atomic state file updates via `write(tmp) + rename()`; inotify-friendly
-- Heartbeat timestamp while Meta is held so the frontend can hide stale state if the daemon dies
-- Runtime hot reload of `backend.json` (~1 s)
+- Built-in Rust provider modules (no more `.so` plugins):
+  - `cosmic` — `wayland-client` + locally generated bindings from bundled protocol XML; streams `ext-workspace-v1` + `ext-foreign-toplevel-list-v1` + `cosmic-toplevel-info-unstable-v1` events on a background Wayland connection
+  - `niri` — `niri msg --json workspaces/windows` (auto-discovers `$XDG_RUNTIME_DIR/niri.*.sock`)
+  - `sway` — `swaymsg -t get_workspaces/get_tree`, also supports scroll (`scroll-ipc.*.sock`, `scrollmsg`)
+  - `hyprland` — `hyprctl -j workspaces/activeworkspace/clients`; `special:*` windows go into `scratchpad`
+  - `mango` — `mmsg get all-tags/all-monitors/all-clients`; scratchpad windows go into `scratchpad`
+- Scratchpad collection (`state.json.scratchpad`):
+  - sway/scroll: `__i3_scratch` workspace
+  - Hyprland: `special:*` workspaces
+  - mango: `is_scratchpad` / `is_namedscratchpad`
+  - COSMIC / niri: protocol has no generic scratchpad concept, so the array stays empty
+- Automatic provider selection from `XDG_CURRENT_DESKTOP`, environment variables and runtime sockets
+- evdev Meta press/release monitoring (works with remappers such as kanata that emit virtual keyboard events)
+- `.desktop` and icon-theme resolution; configurable icon size and theme
+- Pure Rust icon decoding/rendering with `resvg` + `tiny-skia` + `image` (SVG/PNG/JPEG); each icon is pre-rendered once to PNG and cached
+- Atomic updates via `write(tmp) + rename()` for inotify consumers
+- Directory permissions `0700`, file permissions `0600`
+- Heartbeat while Meta is held; the frontend hides stale OSD automatically if the daemon dies
+- `backend.json` hot reloads within about a second
 
-## Requirements
+## Dependencies
 
-- Nix with flakes enabled for the packaged build (manual compilation is also possible)
-- Wayland session; for COSMIC/niri/sway/scroll/Hyprland/mango the matching CLI tool must be in `PATH`
-- User needs read access to `/dev/input/event*` (typically `input` group) for Meta monitoring
+- Nix with flakes for packaging (or plain `cargo build`)
+- Wayland session; for niri/sway/scroll/Hyprland/mango the corresponding CLI tool must be on `PATH`
+- Reading `/dev/input/event*` requires permission (usually membership in the `input` group)
+- COSMIC provider requires `ext-workspace-v1`, `ext-foreign-toplevel-list-v1` and `zcosmic_toplevel_info_v1` from the compositor
 
-## Usage with Nix flakes
+## Nix flake
 
 ```bash
-# Build
+# build
 nix build github:aoterman12365/cosmic-meta-osd-daemon
 
-# Run from the flake
+# run directly from the flake
 nix run github:aoterman12365/cosmic-meta-osd-daemon
 
-# Or add as a flake input
+# or use it as a flake input
 inputs.cosmic-meta-osd-daemon.url = "github:aoterman12365/cosmic-meta-osd-daemon";
-# then use inputs.cosmic-meta-osd-daemon.packages.${pkgs.system}.default
+# inputs.cosmic-meta-osd-daemon.packages.${pkgs.system}.default
 ```
 
-The package installs `bin/cosmic-meta-osd-daemon` and `lib/cosmic-meta-osd/provider-*.so`.
+The package installs only `bin/cosmic-meta-osd-daemon` (providers are compiled in).
+
+Development:
+
+```bash
+nix develop
+cargo build
+cargo test
+```
 
 ## Configuration
 
 Config path: `~/.config/cosmic-meta-osd/backend.json`  
-Override: `COSMIC_META_OSD_BACKEND_CONFIG=/path/to/backend.json`
+Override with `COSMIC_META_OSD_BACKEND_CONFIG=/path/to/backend.json`.
 
-An example is in [`examples/backend.json`](examples/backend.json).
+See [`examples/backend.json`](examples/backend.json).
 
-| Key | Default | Description |
+| Field | Default | Description |
 | --- | --- | --- |
-| `icon_px` | `64` | Pixel size of pre-rendered icon PNGs (clamped 16–512) |
-| `icon_theme` | `""` | Icon theme override; empty means follow GTK icon theme settings |
-| `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | Fallback theme search order |
+| `icon_px` | `64` | Pre-rendered icon PNG size in pixels (clamped 16–512) |
+| `icon_theme` | `""` | Icon theme override; empty follows `GTK_ICON_THEME` / GTK settings |
+| `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | Fallback icon theme search order |
 
-Changing `icon_px` or `icon_theme` re-renders cached PNGs, updates `icons.json`, and the frontend reloads them automatically.
+Changing `icon_px`, `icon_theme` or `fallback_themes` clears old cache files, re-renders PNGs and updates `icons.json`; the frontend reloads it automatically.
 
 ## Runtime output
 
 Default runtime directory: `$XDG_RUNTIME_DIR/cosmic-meta-osd`  
-Override for testing: `COSMIC_META_OSD_RUNTIME_DIR=/tmp/...`
+Override for testing with `COSMIC_META_OSD_RUNTIME_DIR=/tmp/...`.
 
-Directory is created with mode `0700`; JSON/PNG files with mode `0600`.
+Directory permissions `0700`, JSON/PNG files `0600`.
 
 Files:
 
-- `state.json` — current workspace/window state + `meta_held` + `updated_ms`
-- `icons.json` — `app_id -> absolute PNG path` table + icon metadata
-- `icons/icon-<hash>.png` — pre-rendered RGBA icons
+- `state.json` — workspaces/windows/scratchpad + `meta_held` + `updated_ms`
+- `icons.json` — `app_id -> absolute PNG path` map plus icon metadata
+- `icons/icon-<hash>.png` — pre-rendered RGBA icons (hash includes `app_id|icon_path|icon_px` so theme/size changes never collide with stale cache)
 
 `state.json`:
 
@@ -100,11 +115,21 @@ Files:
         }
       ]
     }
+  ],
+  "scratchpad": [
+    {
+      "app_id": "foot",
+      "title": "scratch shell",
+      "minimized": false,
+      "maximized": false,
+      "activated": false,
+      "sticky": false
+    }
   ]
 }
 ```
 
-`updated_ms` uses `CLOCK_MONOTONIC` milliseconds. While `meta_held` is true the daemon refreshes `updated_ms` every second as a heartbeat.
+`updated_ms` uses `CLOCK_MONOTONIC` milliseconds. While `meta_held` is true the daemon refreshes `updated_ms` once per second as a heartbeat. Older backends may omit `scratchpad`; the frontend treats it as an empty array.
 
 `icons.json`:
 
@@ -121,26 +146,26 @@ Files:
 
 ## systemd user service
 
-An example unit is in [`examples/cosmic-meta-osd-daemon.service`](examples/cosmic-meta-osd-daemon.service). Start it on `graphical-session.target` with `ConditionEnvironment=WAYLAND_DISPLAY`.
+See [`examples/cosmic-meta-osd-daemon.service`](examples/cosmic-meta-osd-daemon.service). Start it on `graphical-session.target` with `ConditionEnvironment=WAYLAND_DISPLAY`.
 
-The frontend (`cosmic-meta-osd`) is a separate repository:
+The frontend `cosmic-meta-osd` is a separate repository:
 https://github.com/aoterman12365/cosmic-meta-osd
 
 ## Debugging
 
 ```bash
-# Print normalized workspace/window state for the current compositor
+# dump normalized workspace/window/scratchpad state
 cosmic-meta-osd-daemon --dump
 
-# Force a provider
+# force a provider
 cosmic-meta-osd-daemon --provider niri --dump
 cosmic-meta-osd-daemon --provider cosmic --dump
 
-# Verbose daemon logs
+# verbose logs
 cosmic-meta-osd-daemon -v
 ```
 
-`COSMIC_META_OSD_PROVIDER` can also force a provider at runtime.
+At runtime `COSMIC_META_OSD_PROVIDER` can also force a provider.
 
 ## License
 

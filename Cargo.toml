@@ -1,0 +1,25 @@
+[package]
+name = "cosmic-meta-osd-daemon"
+version = "0.4.0"
+edition = "2021"
+license = "MIT"
+description = "Workspace/icon/scratchpad state daemon for cosmic-meta-osd"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wayland-client = "0.31"
+wayland-backend = "0.3"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-scanner = "0.31"
+resvg = { version = "0.51", default-features = false }
+tiny-skia = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[profile.release]
+opt-level = 2
+lto = "off"
+codegen-units = 16
+debug = false
+strip = true

@@ -1,0 +1,589 @@
+#![allow(dead_code)]
+mod config;
+mod icons;
+mod json_util;
+mod protocols;
+mod providers;
+mod state;
+
+use crate::config::{config_path, load_config, BackendConfig};
+use crate::icons::IconResolver;
+use crate::providers::{select_provider, Provider};
+use crate::state::Snapshot;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+const EV_KEY: u16 = 1;
+const KEY_LEFTMETA: u16 = 125;
+const KEY_RIGHTMETA: u16 = 126;
+
+fn verbose() -> bool {
+    std::env::args().any(|a| a == "-v" || a == "--verbose")
+}
+
+fn log(msg: &str) {
+    if verbose() {
+        eprintln!("cosmic-meta-osd-daemon: {msg}");
+    }
+}
+
+fn now_ms() -> i64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+    }
+    ts.tv_sec * 1000 + ts.tv_nsec / 1_000_000
+}
+
+fn now_ms_u64() -> u64 {
+    now_ms() as u64
+}
+
+fn runtime_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("COSMIC_META_OSD_RUNTIME_DIR") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("cosmic-meta-osd");
+        }
+    }
+    PathBuf::from(format!("/tmp/cosmic-meta-osd-{}", unsafe { libc::getuid() }))
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+}
+
+fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(data.as_bytes())?;
+    f.write_all(b"\n")?;
+    f.sync_data().ok();
+    set_mode(&tmp, 0o600);
+    drop(f);
+    fs::rename(&tmp, path)
+}
+
+fn meta_held_any(inputs: &[InputDev]) -> bool {
+    inputs.iter().any(|d| d.meta_mask != 0)
+}
+
+#[derive(Clone, Debug)]
+struct InputDev {
+    path: PathBuf,
+    sysid: String,
+    #[allow(dead_code)]
+    file: std::sync::Arc<File>,
+    fd: RawFd,
+    buf: Vec<u8>,
+    meta_mask: u8,
+}
+
+fn device_sysid(path: &Path) -> String {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return String::new();
+    };
+    fs::canonicalize(format!("/sys/class/input/{name}"))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn device_capable_meta(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let cap = format!("/sys/class/input/{name}/device/capabilities/key");
+    let Ok(text) = fs::read_to_string(cap) else {
+        return false;
+    };
+    let words: Vec<u64> = text
+        .split_whitespace()
+        .filter_map(|t| u64::from_str_radix(t, 16).ok())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    for code in [KEY_LEFTMETA, KEY_RIGHTMETA] {
+        let idx = (code / 64) as usize;
+        if idx >= words.len() {
+            continue;
+        }
+        let word = words[words.len() - 1 - idx];
+        if (word >> (code % 64)) & 1 != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn close_input(inputs: &mut Vec<InputDev>, idx: usize) {
+    let _ = inputs.swap_remove(idx);
+}
+
+fn scan_inputs(inputs: &mut Vec<InputDev>) {
+    let mut i = 0;
+    while i < inputs.len() {
+        let exists = inputs[i].path.exists();
+        let changed = exists && device_sysid(&inputs[i].path) != inputs[i].sysid;
+        if !exists || changed {
+            close_input(inputs, i);
+        } else {
+            i += 1;
+        }
+    }
+    let Ok(rd) = fs::read_dir("/dev/input") else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.starts_with("event"))
+                .unwrap_or(false)
+        })
+        .collect();
+    paths.sort();
+    for path in paths {
+        if inputs.iter().any(|d| d.path == path) {
+            continue;
+        }
+        if !device_capable_meta(&path) {
+            continue;
+        }
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(&path)
+        else {
+            continue;
+        };
+        let fd = file.as_raw_fd();
+        let sysid = device_sysid(&path);
+        inputs.push(InputDev {
+            path: path.clone(),
+            sysid,
+            file: std::sync::Arc::new(file),
+            fd,
+            buf: Vec::new(),
+            meta_mask: 0,
+        });
+        log(&format!("input: watching {}", path.display()));
+    }
+}
+
+fn drain_wake_fd(fd: RawFd) {
+    let mut v: u64 = 0;
+    loop {
+        let n = unsafe { libc::read(fd, &mut v as *mut u64 as *mut libc::c_void, 8) };
+        if n != 8 {
+            break;
+        }
+    }
+}
+
+struct Daemon {
+    provider: Box<dyn Provider>,
+    provider_wake: Option<RawFd>,
+    icon_resolver: IconResolver,
+    state_path: PathBuf,
+    icons_path: PathBuf,
+    config_path: PathBuf,
+    last_config_stat: Option<ConfigStat>,
+    snapshot: Snapshot,
+    snapshot_valid: bool,
+    meta_held: bool,
+    state_written: bool,
+    last_state_key: String,
+    seq: i64,
+    last_state_write_ms: i64,
+    last_icons_json: Option<String>,
+    refresh_at: Option<i64>,
+    rescan_at: i64,
+    icon_retry_at: i64,
+    config_check_at: i64,
+    inputs: Vec<InputDev>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ConfigStat {
+    ino: u64,
+    size: u64,
+    mtime: i64,
+    mtime_ns: i64,
+}
+
+fn config_stat(path: &Path) -> Option<ConfigStat> {
+    use std::os::unix::fs::MetadataExt;
+    let md = fs::metadata(path).ok()?;
+    Some(ConfigStat {
+        ino: md.ino(),
+        size: md.size(),
+        mtime: md.mtime(),
+        mtime_ns: md.mtime_nsec(),
+    })
+}
+
+impl Daemon {
+    fn ensure_icons(&mut self) {
+        if !self.snapshot_valid {
+            return;
+        }
+        self.icon_resolver
+            .ensure_for_snapshot(&self.snapshot, now_ms_u64());
+        self.write_icons_if_changed();
+    }
+
+    fn write_icons_if_changed(&mut self) {
+        let json = self.icon_resolver.json();
+        if self.last_icons_json.as_deref() != Some(json.as_str()) {
+            if let Err(e) = write_atomic(&self.icons_path, &json) {
+                log(&format!("write icons.json failed: {e}"));
+            } else {
+                self.last_icons_json = Some(json);
+            }
+        }
+    }
+
+    fn state_key(&self) -> String {
+        serde_json::to_string(&(&self.snapshot, self.meta_held)).unwrap_or_default()
+    }
+
+    fn write_state(&mut self, force: bool) {
+        let key = self.state_key();
+        if !force && self.state_written && key == self.last_state_key {
+            return;
+        }
+        let value = serde_json::json!({
+            "version": 1,
+            "seq": self.seq + 1,
+            "updated_ms": now_ms(),
+            "compositor": self.provider.name(),
+            "pid": std::process::id(),
+            "meta_held": self.meta_held,
+            "workspaces": self.snapshot.workspaces,
+            "scratchpad": self.snapshot.scratchpad,
+        });
+        let Ok(text) = serde_json::to_string(&value) else {
+            return;
+        };
+        if let Err(e) = write_atomic(&self.state_path, &text) {
+            log(&format!("write state.json failed: {e}"));
+            return;
+        }
+        self.seq += 1;
+        self.last_state_key = key;
+        self.state_written = true;
+        self.last_state_write_ms = now_ms();
+    }
+
+    fn fetch_and_apply(&mut self) {
+        match self.provider.fetch() {
+            Ok(snap) => {
+                self.snapshot = snap;
+                self.snapshot_valid = true;
+                self.ensure_icons();
+            }
+            Err(e) => log(&format!("fetch failed: {e}")),
+        }
+    }
+
+    fn refresh_and_write(&mut self) {
+        self.fetch_and_apply();
+        self.write_state(false);
+    }
+
+    fn set_meta_held(&mut self, held: bool) {
+        if held == self.meta_held {
+            return;
+        }
+        self.meta_held = held;
+        if held {
+            self.fetch_and_apply();
+            self.write_state(false);
+            self.refresh_at = Some(now_ms() + 1000);
+        } else {
+            self.write_state(false);
+            self.refresh_at = None;
+        }
+    }
+
+    fn process_input_fd(&mut self, idx: usize) {
+        let mut tmp = [0u8; 4096];
+        let n = {
+            let mut f = self.inputs[idx].file.clone();
+            // File is Arc<File>; use raw fd read instead of &File Read to keep nonblocking.
+            let _ = &mut f;
+            unsafe {
+                libc::read(
+                    self.inputs[idx].fd,
+                    tmp.as_mut_ptr() as *mut libc::c_void,
+                    tmp.len(),
+                )
+            }
+        };
+        if n <= 0 {
+            return;
+        }
+        let n = n as usize;
+        self.inputs[idx].buf.extend_from_slice(&tmp[..n]);
+        let mut changed = false;
+        loop {
+            if self.inputs[idx].buf.len() < 24 {
+                break;
+            }
+            let ev: [u8; 24] = self.inputs[idx].buf[..24].try_into().unwrap();
+            self.inputs[idx].buf.drain(..24);
+            let typ = u16::from_ne_bytes([ev[16], ev[17]]);
+            let code = u16::from_ne_bytes([ev[18], ev[19]]);
+            let val = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+            if typ != EV_KEY {
+                continue;
+            }
+            if code == KEY_LEFTMETA || code == KEY_RIGHTMETA {
+                let bit = if code == KEY_LEFTMETA { 1 } else { 2 };
+                if val == 1 {
+                    self.inputs[idx].meta_mask |= bit;
+                    changed = true;
+                } else if val == 0 {
+                    self.inputs[idx].meta_mask &= !bit;
+                    changed = true;
+                }
+            } else if val == 0 || val == 1 {
+                if self.meta_held {
+                    let target = now_ms() + 60;
+                    if self.refresh_at.map(|t| target < t).unwrap_or(true) {
+                        self.refresh_at = Some(target);
+                    }
+                }
+            }
+        }
+        if changed {
+            let held = meta_held_any(&self.inputs);
+            self.set_meta_held(held);
+        }
+    }
+
+    fn check_config(&mut self, force: bool) {
+        let st = config_stat(&self.config_path);
+        if !force && st == self.last_config_stat {
+            return;
+        }
+        self.last_config_stat = st;
+        let cfg: BackendConfig = load_config(&self.config_path);
+        let changed = self.icon_resolver.configure(cfg);
+        if verbose() || changed {
+            log(&format!(
+                "backend config: icon_px={} theme={} changed={}",
+                self.icon_resolver.config().icon_px,
+                if self.icon_resolver.config().icon_theme.is_empty() {
+                    "(auto)"
+                } else {
+                    &self.icon_resolver.config().icon_theme
+                },
+                changed
+            ));
+        }
+        if changed {
+            self.ensure_icons();
+            self.write_icons_if_changed();
+        }
+    }
+
+    fn run(&mut self) {
+        scan_inputs(&mut self.inputs);
+        self.rescan_at = now_ms() + 2000;
+        self.icon_retry_at = now_ms() + 10_000;
+        self.config_check_at = now_ms() + 1000;
+        self.check_config(true);
+        self.ensure_icons();
+        self.write_icons_if_changed();
+
+        loop {
+            let now = now_ms();
+            if now >= self.config_check_at {
+                self.check_config(false);
+                self.config_check_at = now + 1000;
+            }
+            if now >= self.rescan_at {
+                scan_inputs(&mut self.inputs);
+                if self.meta_held && !meta_held_any(&self.inputs) {
+                    self.set_meta_held(false);
+                }
+                self.rescan_at = now + 2000;
+            }
+            if now >= self.icon_retry_at {
+                self.ensure_icons();
+                self.icon_retry_at = now + 10_000;
+            }
+            if self.meta_held {
+                if let Some(t) = self.refresh_at {
+                    if now >= t {
+                        self.refresh_at = None;
+                        self.refresh_and_write();
+                        if self.meta_held {
+                            self.refresh_at = Some(now + 1000);
+                        }
+                    }
+                }
+                if now - self.last_state_write_ms >= 1000 {
+                    self.write_state(true);
+                }
+            }
+
+            let mut pfds: Vec<libc::pollfd> = Vec::new();
+            let wake_idx = if let Some(fd) = self.provider_wake {
+                pfds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+                Some(pfds.len() - 1)
+            } else {
+                None
+            };
+            let input_start = pfds.len();
+            for d in &self.inputs {
+                pfds.push(libc::pollfd { fd: d.fd, events: libc::POLLIN, revents: 0 });
+            }
+            let mut next = self.rescan_at.min(self.icon_retry_at).min(self.config_check_at);
+            if self.meta_held {
+                if let Some(t) = self.refresh_at {
+                    next = next.min(t);
+                }
+                next = next.min(self.last_state_write_ms + 1000);
+            }
+            let timeout = (next - now).clamp(0, 2000) as i32;
+            let ret = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout) };
+            if ret < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if let Some(wi) = wake_idx {
+                if pfds[wi].revents & libc::POLLIN != 0 {
+                    if let Some(fd) = self.provider_wake {
+                        drain_wake_fd(fd);
+                    }
+                    self.refresh_and_write();
+                }
+            }
+            let polled = pfds.len() - input_start;
+            for idx in (0..polled).rev() {
+                if idx >= self.inputs.len() {
+                    continue;
+                }
+                let rev = pfds[input_start + idx].revents;
+                if rev & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                    close_input(&mut self.inputs, idx);
+                    let held = meta_held_any(&self.inputs);
+                    self.set_meta_held(held);
+                } else if rev & libc::POLLIN != 0 {
+                    self.process_input_fd(idx);
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut forced: Option<String> = None;
+    let mut dump = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--provider" if i + 1 < args.len() => {
+                forced = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--dump" => {
+                dump = true;
+                i += 1;
+            }
+            "-v" | "--verbose" => i += 1,
+            _ => {
+                eprintln!("usage: cosmic-meta-osd-daemon [--provider NAME] [--dump] [-v]");
+                std::process::exit(2);
+            }
+        }
+    }
+    let Some(mut provider) = select_provider(forced.as_deref()) else {
+        if verbose() {
+            eprintln!("cosmic-meta-osd-daemon: no supported compositor provider found");
+        }
+        if dump {
+            std::process::exit(1);
+        }
+        return;
+    };
+    if let Err(e) = provider.start() {
+        eprintln!("provider start failed: {e}");
+        std::process::exit(1);
+    }
+    if dump {
+        match provider.fetch() {
+            Ok(snap) => {
+                let v = serde_json::json!({"workspaces": snap.workspaces, "scratchpad": snap.scratchpad});
+                println!("{}", v);
+                return;
+            }
+            Err(e) => {
+                eprintln!("provider fetch failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let runtime = runtime_dir();
+    if let Err(e) = fs::create_dir_all(&runtime) {
+        eprintln!("cannot create {}: {e}", runtime.display());
+        std::process::exit(1);
+    }
+    set_mode(&runtime, 0o700);
+    let state_path = runtime.join("state.json");
+    let icons_path = runtime.join("icons.json");
+    let cfg_path = config_path();
+    let cfg = load_config(&cfg_path);
+    let icon_resolver = IconResolver::new(&runtime, cfg);
+    let provider_wake = provider.wake_fd();
+    let mut daemon = Daemon {
+        provider,
+        provider_wake,
+        icon_resolver,
+        state_path,
+        icons_path,
+        config_path: cfg_path,
+        last_config_stat: None,
+        snapshot: Snapshot::default(),
+        snapshot_valid: false,
+        meta_held: false,
+        state_written: false,
+        last_state_key: String::new(),
+        seq: 0,
+        last_state_write_ms: 0,
+        last_icons_json: None,
+        refresh_at: None,
+        rescan_at: 0,
+        icon_retry_at: 0,
+        config_check_at: 0,
+        inputs: Vec::new(),
+    };
+    log(&format!(
+        "provider={} runtime={} config={}",
+        daemon.provider.name(),
+        runtime.display(),
+        daemon.config_path.display()
+    ));
+    daemon.run();
+}
