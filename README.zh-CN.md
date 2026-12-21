@@ -14,7 +14,7 @@
   - `sway` — `swaymsg -t get_workspaces/get_tree`，同时兼容 scroll（`scroll-ipc.*.sock`、`scrollmsg`）
   - `hyprland` — `hyprctl -j workspaces/activeworkspace/clients`，`special:*` 窗口归入 `scratchpad`
   - `mango` — `mmsg get all-tags/all-monitors/all-clients`，scratchpad 窗口归入 `scratchpad`
-- 暂存区窗口采集（写入 `state.json.scratchpad`）：
+- 暂存区窗口采集：不是单独的协议字段，而是作为一个普通工作区条目追加到 `state.json.workspaces`，工作区名称由 `backend.json` 的 `scratchpad_name` 配置（默认 `scratch`，例如可设为 `暂存`）：
   - sway/scroll：`__i3_scratch` 工作区
   - Hyprland：`special:*` 工作区
   - mango：`is_scratchpad` / `is_namedscratchpad`
@@ -71,8 +71,9 @@ cargo test
 | `icon_px` | `64` | 预渲染图标 PNG 的像素尺寸（限制 16–512） |
 | `icon_theme` | `""` | 图标主题覆盖；留空则跟随 `GTK_ICON_THEME` / GTK 设置 |
 | `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | 图标主题回退搜索顺序 |
+| `scratchpad_name` | `scratch` | 暂存区窗口作为工作区条目输出时使用的工作区名称（最长 64 字符）；没有暂存窗口时不生成该工作区 |
 
-修改 `icon_px`、`icon_theme` 或 `fallback_themes` 后会清理旧缓存、重新渲染 PNG 并更新 `icons.json`，前端会自动重新加载。
+修改 `icon_px`、`icon_theme` 或 `fallback_themes` 后会清理旧缓存、重新渲染 PNG 并更新 `icons.json`；修改 `scratchpad_name` 会直接重写 `state.json`。前端都会自动重新加载。
 
 ## 运行时输出
 
@@ -83,7 +84,7 @@ cargo test
 
 文件：
 
-- `state.json` — 当前工作区/窗口/暂存区状态 + `meta_held` + `updated_ms`
+- `state.json` — 当前工作区/窗口状态（暂存区作为额外工作区包含在 `workspaces` 中）+ `meta_held` + `updated_ms`
 - `icons.json` — `app_id -> PNG 绝对路径` 映射及图标元数据
 - `icons/icon-<hash>.png` — 预渲染 RGBA 图标（哈希包含 `app_id|icon_path|icon_px`，主题/尺寸变化不会与旧缓存冲突）
 
@@ -115,21 +116,28 @@ cargo test
         }
       ]
     }
-  ],
-  "scratchpad": [
     {
-      "app_id": "foot",
-      "title": "scratch shell",
-      "minimized": false,
-      "maximized": false,
-      "activated": false,
-      "sticky": false
+      "id": 3,
+      "name": "scratch",
+      "active": false,
+      "urgent": false,
+      "hidden": false,
+      "windows": [
+        {
+          "app_id": "foot",
+          "title": "scratch shell",
+          "minimized": false,
+          "maximized": false,
+          "activated": false,
+          "sticky": false
+        }
+      ]
     }
   ]
 }
 ```
 
-`updated_ms` 使用 `CLOCK_MONOTONIC` 毫秒。`meta_held` 为 true 时守护进程每秒刷新一次 `updated_ms` 作为心跳。`scratchpad` 字段在旧版后端可能不存在，前端会按空数组处理。
+`updated_ms` 使用 `CLOCK_MONOTONIC` 毫秒。`meta_held` 为 true 时守护进程每秒刷新一次 `updated_ms` 作为心跳。暂存区窗口作为一个普通工作区追加在 `workspaces` 末尾（只有存在暂存窗口时才出现），前端使用与其它工作区完全相同的 pill 代码渲染；前端不区分工作区与暂存区。
 
 `icons.json`：
 
@@ -154,7 +162,7 @@ https://github.com/aoterman12365/cosmic-meta-osd
 ## 调试
 
 ```bash
-# 输出当前合成器的规范化工作区/窗口/暂存区状态（包含 scratchpad）
+# 输出当前合成器的规范化工作区/窗口状态（暂存区工作区也包含在 workspaces 中）
 cosmic-meta-osd-daemon --dump
 
 # 强制指定 provider

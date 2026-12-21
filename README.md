@@ -14,7 +14,7 @@ The frontend only reads the generated files; other panels, applets or scripts ca
   - `sway` — `swaymsg -t get_workspaces/get_tree`, also supports scroll (`scroll-ipc.*.sock`, `scrollmsg`)
   - `hyprland` — `hyprctl -j workspaces/activeworkspace/clients`; `special:*` windows go into `scratchpad`
   - `mango` — `mmsg get all-tags/all-monitors/all-clients`; scratchpad windows go into `scratchpad`
-- Scratchpad collection (`state.json.scratchpad`):
+- Scratchpad collection: emitted as a regular workspace entry appended to `state.json.workspaces`, with its workspace name configured by `scratchpad_name` in `backend.json` (default `scratch`, e.g. `暂存`):
   - sway/scroll: `__i3_scratch` workspace
   - Hyprland: `special:*` workspaces
   - mango: `is_scratchpad` / `is_namedscratchpad`
@@ -71,8 +71,9 @@ See [`examples/backend.json`](examples/backend.json).
 | `icon_px` | `64` | Pre-rendered icon PNG size in pixels (clamped 16–512) |
 | `icon_theme` | `""` | Icon theme override; empty follows `GTK_ICON_THEME` / GTK settings |
 | `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | Fallback icon theme search order |
+| `scratchpad_name` | `scratch` | Workspace name used when emitting scratchpad windows as a workspace entry (max 64 chars); no workspace is emitted when scratchpad is empty |
 
-Changing `icon_px`, `icon_theme` or `fallback_themes` clears old cache files, re-renders PNGs and updates `icons.json`; the frontend reloads it automatically.
+Changing `icon_px`, `icon_theme` or `fallback_themes` clears old cache files, re-renders PNGs and updates `icons.json`; changing `scratchpad_name` rewrites `state.json` immediately. The frontend reloads either automatically.
 
 ## Runtime output
 
@@ -83,7 +84,7 @@ Directory permissions `0700`, JSON/PNG files `0600`.
 
 Files:
 
-- `state.json` — workspaces/windows/scratchpad + `meta_held` + `updated_ms`
+- `state.json` — workspaces/windows (scratchpad is an extra workspace inside `workspaces`) + `meta_held` + `updated_ms`
 - `icons.json` — `app_id -> absolute PNG path` map plus icon metadata
 - `icons/icon-<hash>.png` — pre-rendered RGBA icons (hash includes `app_id|icon_path|icon_px` so theme/size changes never collide with stale cache)
 
@@ -115,21 +116,28 @@ Files:
         }
       ]
     }
-  ],
-  "scratchpad": [
     {
-      "app_id": "foot",
-      "title": "scratch shell",
-      "minimized": false,
-      "maximized": false,
-      "activated": false,
-      "sticky": false
+      "id": 3,
+      "name": "scratch",
+      "active": false,
+      "urgent": false,
+      "hidden": false,
+      "windows": [
+        {
+          "app_id": "foot",
+          "title": "scratch shell",
+          "minimized": false,
+          "maximized": false,
+          "activated": false,
+          "sticky": false
+        }
+      ]
     }
   ]
 }
 ```
 
-`updated_ms` uses `CLOCK_MONOTONIC` milliseconds. While `meta_held` is true the daemon refreshes `updated_ms` once per second as a heartbeat. Older backends may omit `scratchpad`; the frontend treats it as an empty array.
+`updated_ms` uses `CLOCK_MONOTONIC` milliseconds. While `meta_held` is true the daemon refreshes `updated_ms` once per second as a heartbeat. Scratchpad windows are appended as a normal workspace entry in `workspaces` (only when non-empty); the frontend renders them with the exact same workspace pill code and has no special scratchpad handling.
 
 `icons.json`:
 
@@ -154,7 +162,7 @@ https://github.com/aoterman12365/cosmic-meta-osd
 ## Debugging
 
 ```bash
-# dump normalized workspace/window/scratchpad state
+# dump normalized workspace/window state (the scratchpad workspace is included in workspaces)
 cosmic-meta-osd-daemon --dump
 
 # force a provider

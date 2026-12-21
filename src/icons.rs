@@ -47,15 +47,21 @@ impl IconResolver {
         if self.config.icon_px == new_cfg.icon_px
             && self.config.icon_theme == new_cfg.icon_theme
             && self.config.fallback_themes == new_cfg.fallback_themes
+            && self.config.scratchpad_name == new_cfg.scratchpad_name
         {
             return false;
         }
+        let icon_changed = self.config.icon_px != new_cfg.icon_px
+            || self.config.icon_theme != new_cfg.icon_theme
+            || self.config.fallback_themes != new_cfg.fallback_themes;
         self.config = new_cfg;
-        for (_, entry) in self.entries.iter_mut() {
-            if let Some(p) = entry.png_path.take() {
-                let _ = fs::remove_file(p);
+        if icon_changed {
+            for (_, entry) in self.entries.iter_mut() {
+                if let Some(p) = entry.png_path.take() {
+                    let _ = fs::remove_file(p);
+                }
+                entry.last_attempt_ms = 0;
             }
-            entry.last_attempt_ms = 0;
         }
         true
     }

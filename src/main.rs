@@ -9,7 +9,7 @@ mod state;
 use crate::config::{config_path, load_config, BackendConfig};
 use crate::icons::IconResolver;
 use crate::providers::{select_provider, Provider};
-use crate::state::Snapshot;
+use crate::state::{Snapshot, WorkspaceInfo};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::{AsRawFd, RawFd};
@@ -195,6 +195,27 @@ fn drain_wake_fd(fd: RawFd) {
     }
 }
 
+fn materialized_workspaces(snapshot: &Snapshot, cfg: &BackendConfig) -> Vec<WorkspaceInfo> {
+    let mut out = snapshot.workspaces.clone();
+    if !snapshot.scratchpad.is_empty() {
+        let next_id = out.iter().map(|w| w.id).max().unwrap_or(0).saturating_add(1);
+        let name = if cfg.scratchpad_name.is_empty() {
+            "scratch".to_string()
+        } else {
+            cfg.scratchpad_name.clone()
+        };
+        out.push(WorkspaceInfo {
+            id: next_id,
+            name,
+            active: false,
+            urgent: false,
+            hidden: false,
+            windows: snapshot.scratchpad.clone(),
+        });
+    }
+    out
+}
+
 struct Daemon {
     provider: Box<dyn Provider>,
     provider_wake: Option<RawFd>,
@@ -259,7 +280,8 @@ impl Daemon {
     }
 
     fn state_key(&self) -> String {
-        serde_json::to_string(&(&self.snapshot, self.meta_held)).unwrap_or_default()
+        let workspaces = materialized_workspaces(&self.snapshot, self.icon_resolver.config());
+        serde_json::to_string(&(&workspaces, self.meta_held)).unwrap_or_default()
     }
 
     fn write_state(&mut self, force: bool) {
@@ -267,6 +289,7 @@ impl Daemon {
         if !force && self.state_written && key == self.last_state_key {
             return;
         }
+        let workspaces = materialized_workspaces(&self.snapshot, self.icon_resolver.config());
         let value = serde_json::json!({
             "version": 1,
             "seq": self.seq + 1,
@@ -274,8 +297,7 @@ impl Daemon {
             "compositor": self.provider.name(),
             "pid": std::process::id(),
             "meta_held": self.meta_held,
-            "workspaces": self.snapshot.workspaces,
-            "scratchpad": self.snapshot.scratchpad,
+            "workspaces": workspaces,
         });
         let Ok(text) = serde_json::to_string(&value) else {
             return;
@@ -400,6 +422,7 @@ impl Daemon {
         if changed {
             self.ensure_icons();
             self.write_icons_if_changed();
+            self.write_state(false);
         }
     }
 
@@ -411,6 +434,8 @@ impl Daemon {
         self.check_config(true);
         self.ensure_icons();
         self.write_icons_if_changed();
+        self.fetch_and_apply();
+        self.write_state(false);
 
         loop {
             let now = now_ms();
@@ -532,9 +557,11 @@ fn main() {
         std::process::exit(1);
     }
     if dump {
+        let cfg = load_config(&config_path());
         match provider.fetch() {
             Ok(snap) => {
-                let v = serde_json::json!({"workspaces": snap.workspaces, "scratchpad": snap.scratchpad});
+                let workspaces = materialized_workspaces(&snap, &cfg);
+                let v = serde_json::json!({"workspaces": workspaces});
                 println!("{}", v);
                 return;
             }

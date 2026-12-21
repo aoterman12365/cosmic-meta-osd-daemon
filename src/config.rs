@@ -7,6 +7,7 @@ pub struct BackendConfig {
     pub icon_px: u32,
     pub icon_theme: String,
     pub fallback_themes: Vec<String>,
+    pub scratchpad_name: String,
 }
 
 impl Default for BackendConfig {
@@ -22,6 +23,7 @@ impl Default for BackendConfig {
                 "breeze".into(),
                 "breeze-dark".into(),
             ],
+            scratchpad_name: "scratch".into(),
         }
     }
 }
@@ -31,6 +33,7 @@ struct RawConfig {
     icon_px: Option<i64>,
     icon_theme: Option<String>,
     fallback_themes: Option<Vec<String>>,
+    scratchpad_name: Option<String>,
 }
 
 pub fn config_path() -> PathBuf {
@@ -68,6 +71,12 @@ pub fn load_config(path: &PathBuf) -> BackendConfig {
         let list: Vec<String> = fb.into_iter().filter(|s| !s.is_empty()).collect();
         if !list.is_empty() {
             cfg.fallback_themes = list;
+        }
+    }
+    if let Some(name) = raw.scratchpad_name {
+        let name = name.trim();
+        if !name.is_empty() {
+            cfg.scratchpad_name = name.chars().take(64).collect();
         }
     }
     cfg
