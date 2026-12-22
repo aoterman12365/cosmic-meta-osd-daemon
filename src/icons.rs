@@ -184,22 +184,15 @@ impl IconResolver {
         }
         let roots = icon_roots();
         const SIZES: &[&str] = &[
-            "64x64/apps",
-            "64x64@2x/apps",
-            "48x48/apps",
-            "48x48@2x/apps",
-            "32x32@2x/apps",
-            "96x96/apps",
-            "128x128/apps",
-            "256x256/apps",
-            "scalable/apps",
-            "32x32/apps",
-            "24x24/apps",
-            "16x16/apps",
-            "apps/scalable",
-            "apps/48",
-            "apps/64",
-            "apps/128",
+            "64x64/apps", "64x64/status",
+            "64x64@2x/apps", "48x48/apps", "48x48@2x/apps", "48x48/status",
+            "32x32@2x/apps", "96x96/apps", "128x128/apps", "256x256/apps",
+            "scalable/apps", "scalable/status",
+            "32x32/apps", "32x32/status",
+            "24x24/apps", "24x24/status",
+            "22x22/apps", "22x22/status",
+            "16x16/apps", "16x16/status",
+            "apps/scalable", "apps/48", "apps/64", "apps/128",
         ];
         for t in &themes {
             for root in &roots {
@@ -214,6 +207,31 @@ impl IconResolver {
             }
         }
         None
+    }
+
+    pub fn render_named_icon(
+        &self,
+        icon_name: &str,
+        extra_theme_path: Option<&str>,
+        px: u32,
+        dst: &Path,
+    ) -> Result<(), String> {
+        if let Some(extra) = extra_theme_path.filter(|p| !p.is_empty()) {
+            let extra = Path::new(extra);
+            for base in [extra.to_path_buf(), extra.join("hicolor"), extra.join("apps"), extra.join("status")] {
+                for ext in ["png", "svg"] {
+                    let p = base.join(format!("{icon_name}.{ext}"));
+                    if p.is_file() {
+                        return render_icon_to_png(&p, px, dst);
+                    }
+                }
+            }
+            if let Some(found) = find_file_recursive(extra, icon_name, 4) {
+                return render_icon_to_png(&found, px, dst);
+            }
+        }
+        let path = self.find_icon_file(icon_name).ok_or_else(|| format!("icon not found: {icon_name}"))?;
+        render_icon_to_png(&path, px, dst)
     }
 
     pub fn json(&self) -> String {
@@ -407,6 +425,29 @@ fn resolve_icon_name(map: &mut HashMap<String, String>, app_id: &str) -> String 
     app_id.to_string()
 }
 
+fn find_file_recursive(root: &Path, icon_name: &str, depth: usize) -> Option<PathBuf> {
+    if depth == 0 { return None; }
+    let entries = fs::read_dir(root).ok()?;
+    let mut dirs = Vec::new();
+    for ent in entries.flatten() {
+        let path = ent.path();
+        if path.is_dir() {
+            dirs.push(path);
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name == format!("{icon_name}.png") || name == format!("{icon_name}.svg") {
+                return Some(path);
+            }
+        }
+    }
+    dirs.sort();
+    for d in dirs {
+        if let Some(found) = find_file_recursive(&d, icon_name, depth - 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn fnv1a(data: &[u8]) -> u64 {
     let mut h: u64 = 1469598103934665603;
     for b in data {
@@ -416,7 +457,7 @@ fn fnv1a(data: &[u8]) -> u64 {
     h
 }
 
-fn render_icon_to_png(src: &Path, px: u32, dst: &Path) -> Result<(), String> {
+pub(crate) fn render_icon_to_png(src: &Path, px: u32, dst: &Path) -> Result<(), String> {
     let ext = src
         .extension()
         .and_then(|e| e.to_str())

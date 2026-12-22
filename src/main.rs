@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 mod bar;
 mod config;
+mod tray;
 mod icons;
 mod json_util;
 mod protocols;
@@ -10,7 +11,7 @@ mod system;
 
 use crate::config::{config_path, load_config, BackendConfig};
 use crate::icons::IconResolver;
-use crate::providers::{select_provider, Provider};
+use crate::providers::{select_provider, Provider, WorkspaceModel};
 use crate::state::{Snapshot, WorkspaceInfo};
 use crate::system::SystemSampler;
 use std::collections::HashSet;
@@ -30,7 +31,7 @@ fn verbose() -> bool {
     std::env::args().any(|a| a == "-v" || a == "--verbose")
 }
 
-fn log(msg: &str) {
+pub(crate) fn log(msg: &str) {
     if verbose() {
         eprintln!("cosmic-meta-osd-daemon: {msg}");
     }
@@ -66,7 +67,7 @@ fn set_mode(path: &Path, mode: u32) {
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
 }
 
-fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     let mut f = OpenOptions::new()
         .write(true)
@@ -211,8 +212,16 @@ fn workspace_slot_matches(ws: &WorkspaceInfo, slot: &str) -> bool {
     false
 }
 
-fn materialized_workspaces(snapshot: &Snapshot, cfg: &BackendConfig) -> Vec<WorkspaceInfo> {
-    let slots = cfg.effective_workspace_slots();
+fn materialized_workspaces(
+    snapshot: &Snapshot,
+    cfg: &BackendConfig,
+    model: WorkspaceModel,
+) -> Vec<WorkspaceInfo> {
+    let slots = if model == WorkspaceModel::Static {
+        cfg.effective_workspace_slots()
+    } else {
+        Vec::new()
+    };
     let mut out: Vec<WorkspaceInfo> = Vec::new();
     if slots.is_empty() {
         out = snapshot.workspaces.clone();
@@ -473,7 +482,7 @@ impl Daemon {
     }
 
     fn state_key(&self) -> String {
-        let workspaces = materialized_workspaces(&self.snapshot, self.icon_resolver.config());
+        let workspaces = materialized_workspaces(&self.snapshot, self.icon_resolver.config(), self.provider.workspace_model());
         serde_json::to_string(&(&workspaces, self.meta_held, self.snapshot.fullscreen)).unwrap_or_default()
     }
 
@@ -482,7 +491,7 @@ impl Daemon {
         if !force && self.state_written && key == self.last_state_key {
             return;
         }
-        let workspaces = materialized_workspaces(&self.snapshot, self.icon_resolver.config());
+        let workspaces = materialized_workspaces(&self.snapshot, self.icon_resolver.config(), self.provider.workspace_model());
         let value = serde_json::json!({
             "version": 1,
             "seq": self.seq + 1,
@@ -871,7 +880,7 @@ fn main() {
         let cfg = load_config(&config_path());
         match provider.fetch() {
             Ok(snap) => {
-                let workspaces = materialized_workspaces(&snap, &cfg);
+                let workspaces = materialized_workspaces(&snap, &cfg, provider.workspace_model());
                 let v = serde_json::json!({"workspaces": workspaces});
                 println!("{}", v);
                 return;
@@ -939,5 +948,80 @@ fn main() {
         runtime.display(),
         daemon.config_path.display()
     ));
+    tray::start(runtime.clone(), daemon.config_path.clone());
     daemon.run();
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+    use crate::providers::WorkspaceModel;
+    use crate::state::WindowInfo;
+
+    fn ws(id: i64, index: i64, name: &str) -> WorkspaceInfo {
+        WorkspaceInfo {
+            id,
+            index,
+            name: name.to_string(),
+            active: index == 1,
+            urgent: false,
+            hidden: false,
+            windows: Vec::new(),
+        }
+    }
+
+    fn cfg_with_slots() -> BackendConfig {
+        BackendConfig {
+            workspace_slots: vec!["1", "2", "3", "4", "5", "6", "7", "8"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            ..BackendConfig::default()
+        }
+    }
+
+    #[test]
+    fn dynamic_workspace_provider_ignores_slots() {
+        let snap = Snapshot {
+            workspaces: vec![ws(1, 1, ""), ws(2, 2, ""), ws(3, 3, "")],
+            ..Snapshot::default()
+        };
+        let out = materialized_workspaces(&snap, &cfg_with_slots(), WorkspaceModel::Dynamic);
+        assert_eq!(out.len(), 3);
+        assert!(out.iter().all(|w| w.id > 0));
+        assert_eq!(out.iter().map(|w| w.index).collect::<Vec<_>>(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn static_workspace_provider_still_synthesizes_slots() {
+        let snap = Snapshot {
+            workspaces: vec![ws(1, 1, "1"), ws(2, 2, "2")],
+            ..Snapshot::default()
+        };
+        let out = materialized_workspaces(&snap, &cfg_with_slots(), WorkspaceModel::Static);
+        assert_eq!(out.len(), 8);
+        assert_eq!(out[0].id, 1);
+        assert_eq!(out[1].id, 2);
+        assert_eq!(out[2].id, -1_000_002);
+        assert!(out[2].windows.is_empty());
+    }
+
+    #[test]
+    fn scratchpad_is_appended_for_dynamic_provider() {
+        let mut snap = Snapshot {
+            workspaces: vec![ws(1, 1, ""), ws(2, 2, "")],
+            ..Snapshot::default()
+        };
+        let mut scratch = WindowInfo::default();
+        scratch.id = "s1".into();
+        scratch.app_id = "foot".into();
+        snap.scratchpad.push(scratch);
+        let mut cfg = BackendConfig::default();
+        cfg.scratchpad_name = "scratch".into();
+        let out = materialized_workspaces(&snap, &cfg, WorkspaceModel::Dynamic);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[2].name, "scratch");
+        assert_eq!(out[2].windows.len(), 1);
+        assert_eq!(out[2].id, 3);
+    }
 }

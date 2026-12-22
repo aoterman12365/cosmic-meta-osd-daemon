@@ -9,8 +9,21 @@ use std::os::fd::RawFd;
 
 pub type PResult<T> = Result<T, String>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceModel {
+    /// Compositor creates/removes workspaces dynamically (e.g. niri, Hyprland).
+    /// Use the compositor's workspace list as-is; never synthesize slot entries.
+    Dynamic,
+    /// Compositor removes empty workspaces and benefits from configured static
+    /// workspace slots (e.g. sway/scroll).
+    Static,
+}
+
 pub trait Provider: Send {
     fn name(&self) -> &'static str;
+    fn workspace_model(&self) -> WorkspaceModel {
+        WorkspaceModel::Dynamic
+    }
     fn start(&mut self) -> PResult<()> {
         Ok(())
     }

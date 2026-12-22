@@ -162,6 +162,10 @@ impl Provider for SwayProvider {
         "sway"
     }
 
+    fn workspace_model(&self) -> crate::providers::WorkspaceModel {
+        crate::providers::WorkspaceModel::Static
+    }
+
     fn activate_workspace(&mut self, id: i64, name: &str) -> PResult<()> {
         let cmd = cmd_name();
         let target = if !name.is_empty() { name.to_string() } else { id.to_string() };

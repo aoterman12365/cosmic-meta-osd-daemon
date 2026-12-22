@@ -16,6 +16,8 @@ wayland-scanner = "0.31"
 resvg = { version = "0.51", default-features = false }
 tiny-skia = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+system-tray = "0.8"
+tokio = { version = "1", features = ["rt", "time"] }
 
 [profile.release]
 opt-level = 2
