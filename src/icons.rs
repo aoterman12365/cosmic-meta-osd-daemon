@@ -206,6 +206,22 @@ impl IconResolver {
                 }
             }
         }
+        // Symbolic icons often live under paths such as
+        // `<theme>/32x32/symbolic/devices/foo-symbolic.svg` (Papirus)
+        // or `<theme>/devices/22/foo-symbolic.svg` (Breeze).
+        for t in &themes {
+            for root in &roots {
+                if let Some(p) = find_file_recursive(&root.join(t), icon, 5) {
+                    return Some(p);
+                }
+            }
+        }
+        // Try the non-symbolic variant if only a symbolic name was supplied.
+        if let Some(base) = icon.strip_suffix("-symbolic") {
+            if !base.is_empty() && base != icon {
+                return self.find_icon_file(base);
+            }
+        }
         None
     }
 
@@ -215,6 +231,7 @@ impl IconResolver {
         extra_theme_path: Option<&str>,
         px: u32,
         dst: &Path,
+        tint: Option<[u8; 3]>,
     ) -> Result<(), String> {
         if let Some(extra) = extra_theme_path.filter(|p| !p.is_empty()) {
             let extra = Path::new(extra);
@@ -222,16 +239,16 @@ impl IconResolver {
                 for ext in ["png", "svg"] {
                     let p = base.join(format!("{icon_name}.{ext}"));
                     if p.is_file() {
-                        return render_icon_to_png(&p, px, dst);
+                        return render_icon_to_png_tinted(&p, px, dst, tint);
                     }
                 }
             }
             if let Some(found) = find_file_recursive(extra, icon_name, 4) {
-                return render_icon_to_png(&found, px, dst);
+                return render_icon_to_png_tinted(&found, px, dst, tint);
             }
         }
         let path = self.find_icon_file(icon_name).ok_or_else(|| format!("icon not found: {icon_name}"))?;
-        render_icon_to_png(&path, px, dst)
+        render_icon_to_png_tinted(&path, px, dst, tint)
     }
 
     pub fn json(&self) -> String {
@@ -458,12 +475,21 @@ fn fnv1a(data: &[u8]) -> u64 {
 }
 
 pub(crate) fn render_icon_to_png(src: &Path, px: u32, dst: &Path) -> Result<(), String> {
+    render_icon_to_png_tinted(src, px, dst, None)
+}
+
+pub(crate) fn render_icon_to_png_tinted(
+    src: &Path,
+    px: u32,
+    dst: &Path,
+    tint: Option<[u8; 3]>,
+) -> Result<(), String> {
     let ext = src
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if ext == "svg" {
+    let mut pixmap = if ext == "svg" {
         let data = fs::read(src).map_err(|e| e.to_string())?;
         let opt = resvg::usvg::Options::default();
         let resolvers = resvg::usvg::Resolvers::default();
@@ -477,10 +503,35 @@ pub(crate) fn render_icon_to_png(src: &Path, px: u32, dst: &Path) -> Result<(), 
         let ty = (px as f32 - h) / 2.0;
         let transform = tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, tx, ty);
         resvg::render(&tree, transform, &mut pixmap.as_mut());
-        pixmap.save_png(dst).map_err(|e| e.to_string())
+        pixmap
     } else {
         let img = image::open(src).map_err(|e| e.to_string())?;
         let resized = img.resize_exact(px, px, image::imageops::FilterType::Lanczos3);
-        resized.save(dst).map_err(|e| e.to_string())
+        crate::icons::rgba_to_pixmap(&resized.to_rgba8()).ok_or("pixmap alloc failed")?
+    };
+    if let Some(rgb) = tint {
+        let data = pixmap.data_mut();
+        for px in data.chunks_exact_mut(4) {
+            let a = px[3] as u32;
+            px[0] = ((rgb[0] as u32 * a + 127) / 255) as u8;
+            px[1] = ((rgb[1] as u32 * a + 127) / 255) as u8;
+            px[2] = ((rgb[2] as u32 * a + 127) / 255) as u8;
+        }
     }
+    pixmap.save_png(dst).map_err(|e| e.to_string())
+}
+
+fn rgba_to_pixmap(img: &image::RgbaImage) -> Option<tiny_skia::Pixmap> {
+    let (w, h) = img.dimensions();
+    let mut data = Vec::with_capacity((w * h * 4) as usize);
+    for p in img.pixels() {
+        let a = p[3] as u32;
+        data.extend_from_slice(&[
+            ((p[0] as u32 * a + 127) / 255) as u8,
+            ((p[1] as u32 * a + 127) / 255) as u8,
+            ((p[2] as u32 * a + 127) / 255) as u8,
+            p[3],
+        ]);
+    }
+    tiny_skia::Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(w, h)?)
 }

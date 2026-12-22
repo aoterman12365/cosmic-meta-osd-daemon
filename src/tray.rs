@@ -74,7 +74,12 @@ impl TrayRenderer {
             };
             let theme_path = item.icon_theme_path.as_deref();
             let icon_path = if let Some(pm) = pixmap.and_then(|list| best_pixmap(list)) {
-                let key = format!("pm:{}:{}", dest, icon_name.clone().unwrap_or_default());
+                let mut ph = 1469598103934665603u64;
+                for b in (pm.width as i32).to_le_bytes().iter().chain((pm.height as i32).to_le_bytes().iter()).chain(pm.pixels.iter()) {
+                    ph ^= *b as u64;
+                    ph = ph.wrapping_mul(1099511628211);
+                }
+                let key = format!("pm:{}:{}:{:016x}", dest, icon_name.clone().unwrap_or_default(), ph);
                 if let Some(cached) = self.icon_cache.get(&key) {
                     cached.clone()
                 } else {
@@ -83,7 +88,7 @@ impl TrayRenderer {
                     rendered
                 }
             } else if let Some(name) = icon_name.as_deref() {
-                let key = format!("name:{}", name);
+                let key = format!("name:{}:{}", name, theme_path.unwrap_or(""));
                 if let Some(cached) = self.icon_cache.get(&key) {
                     cached.clone()
                 } else {
@@ -160,7 +165,12 @@ impl TrayRenderer {
         if out.is_file() {
             return Some(out.to_string_lossy().into_owned());
         }
-        if let Ok(()) = self.resolver.render_named_icon(name, theme_path, px, &out) {
+        let tint = if name.ends_with("-symbolic") {
+            Some([232, 232, 232])
+        } else {
+            None
+        };
+        if let Ok(()) = self.resolver.render_named_icon(name, theme_path, px, &out, tint) {
             return Some(out.to_string_lossy().into_owned());
         }
         None
