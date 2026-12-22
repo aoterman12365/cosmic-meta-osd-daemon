@@ -106,7 +106,8 @@ Files:
 - `icons.json` — `app_id -> absolute PNG path` map plus icon metadata
 - `icons/icon-<hash>.png` — pre-rendered RGBA icons (hash includes `app_id|icon_path|icon_px` so theme/size changes never collide with stale cache)
 - `system.json` — system metrics: battery percent, temperature (°C), CPU percent, memory percent, network status/rate, volume
-- `control.sock` — frontend action channel: accepts `activate_workspace` / `focus_window` / `refresh` / `set_interests` requests
+- `bar-items.json` — complete generated bar items (`id`, `text`, font, color, slots, island/order, `beat`) owned by the backend; the frontend only reads and renders it. Content layout and alert thresholds live under `bar_content` in `backend.json`
+- `control.sock` — frontend action channel: accepts `activate_workspace` / `focus_window` / `refresh` / `set_interests` / `trigger_alert` requests
 
 `state.json`:
 
@@ -205,6 +206,7 @@ In `workspaces[]`, `index` is a provider-independent 1-based workspace ordinal, 
 - Network: default-route interface from `/proc/net/route`, kind/state from `/sys/class/net`, rates from `/proc/net/dev`
 - Volume: prefers `wpctl get-volume @DEFAULT_AUDIO_SINK@`, falls back to `pactl`; not executed unless `volume` is requested
 - Missing hardware sets the corresponding `available` to `false`; `system_poll_ms` controls the refresh interval and `updated_ms` also uses `CLOCK_MONOTONIC` milliseconds.
+- `bar-items.json` is regenerated in the daemon loop (every second for the clock, after each system sample, and on workspace/config/trigger changes) and written atomically only when content changes. Alert state such as temperature `high` / `hysteresis` / `samples` / `cooldown_ms` and the monotonic `beat` counters live in backend memory, so a frontend restart does not lose them.
 - The frontend declares interests with `{"action":"set_interests","metrics":["battery","temperature","cpu","memory","network","volume"]}`; an empty set stops system sampling/writes to keep unused widgets at zero cost. `--dump-system` bypasses interest filtering and prints every field.
 
 ### `control.sock`
@@ -216,6 +218,7 @@ A `0600` Unix domain socket accepting newline-delimited JSON actions from the fr
 {"action":"focus_window","id":"window-identifier"}
 {"action":"refresh"}
 {"action":"set_interests","metrics":["cpu","memory","network","volume"]}
+{"action":"trigger_alert","widget":"cpu"}
 ```
 
 Provider mappings:

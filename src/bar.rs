@@ -571,3 +571,145 @@ fn default_cooldown(kind: &str) -> i64 {
         _ => 3000,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Snapshot;
+    use crate::system::{BatteryInfo, CpuInfo, MemoryInfo, NetworkInfo, SystemSnapshot, TemperatureInfo, VolumeInfo};
+    use serde_json::json;
+
+    fn base_sys(updated_ms: i64) -> SystemSnapshot {
+        SystemSnapshot {
+            version: 2,
+            updated_ms,
+            battery: BatteryInfo::default(),
+            temperature: TemperatureInfo::default(),
+            cpu: CpuInfo::default(),
+            memory: MemoryInfo::default(),
+            network: NetworkInfo::default(),
+            volume: VolumeInfo::default(),
+        }
+    }
+
+    fn temp_cfg() -> Value {
+        json!({
+            "enabled": true,
+            "danger_color": "#ff6b6b",
+            "items": { "left": ["temperature"], "center": [], "right": [] },
+            "widgets": {
+                "temperature": {
+                    "alert": { "high": 85, "hysteresis": 5, "samples": 3, "cooldown_ms": 60000 }
+                }
+            }
+        })
+    }
+
+    fn collect_temp(bc: &mut BarContent, cfg: &Value, now_ms: i64, celsius: f32) -> BarItem {
+        let mut sys = base_sys(now_ms);
+        sys.temperature = TemperatureInfo { available: true, celsius };
+        let items = bc.collect(cfg, &sys, &Snapshot::default(), now_ms);
+        items.into_iter().find(|i| i.id == "temperature").expect("temperature item")
+    }
+
+    #[test]
+    fn temperature_requires_sustained_high_and_hysteresis_rearm() {
+        let cfg = temp_cfg();
+        let mut bc = BarContent::new();
+        let mut now = 1_000;
+
+        // Below threshold: no alert, not danger.
+        for t in [83.0, 84.0, 84.5] {
+            now += 1000;
+            let it = collect_temp(&mut bc, &cfg, now, t);
+            assert_eq!(it.beat, 0);
+            assert!(it.color.is_none());
+        }
+
+        // First two high samples do not alert; third one does.
+        now += 1000;
+        let it = collect_temp(&mut bc, &cfg, now, 86.0);
+        assert_eq!(it.beat, 0);
+        assert_eq!(it.color.as_deref(), Some("#ff6b6b"));
+        now += 1000;
+        let it = collect_temp(&mut bc, &cfg, now, 86.0);
+        assert_eq!(it.beat, 0);
+        now += 1000;
+        let it = collect_temp(&mut bc, &cfg, now, 86.0);
+        assert_eq!(it.beat, 1);
+        assert_eq!(it.color.as_deref(), Some("#ff6b6b"));
+
+        // Staying high does not re-trigger.
+        for _ in 0..4 {
+            now += 1000;
+            assert_eq!(collect_temp(&mut bc, &cfg, now, 87.0).beat, 1);
+        }
+
+        // Dropping below high but above high-hysteresis clears danger,
+        // but does not re-arm yet.
+        now += 1000;
+        let it = collect_temp(&mut bc, &cfg, now, 83.0);
+        assert!(it.color.is_none());
+        assert_eq!(it.beat, 1);
+        for _ in 0..3 {
+            now += 1000;
+            assert_eq!(collect_temp(&mut bc, &cfg, now, 86.0).beat, 1);
+        }
+
+        // Drop to <= high - hysteresis re-arms.
+        now += 1000;
+        collect_temp(&mut bc, &cfg, now, 80.0);
+
+        // Cooldown is long; wait it out, then three fresh high samples beat again.
+        now += 60_000;
+        for _ in 0..2 {
+            now += 1000;
+            assert_eq!(collect_temp(&mut bc, &cfg, now, 86.0).beat, 1);
+        }
+        now += 1000;
+        assert_eq!(collect_temp(&mut bc, &cfg, now, 86.0).beat, 2);
+    }
+
+    #[test]
+    fn temperature_short_spike_does_not_alert() {
+        let cfg = temp_cfg();
+        let mut bc = BarContent::new();
+        let mut now = 1_000;
+        for t in [86.0, 86.0, 70.0, 86.0, 86.0, 70.0] {
+            now += 1000;
+            assert_eq!(collect_temp(&mut bc, &cfg, now, t).beat, 0);
+        }
+    }
+
+    #[test]
+    fn volume_mute_and_battery_charging_swap_icons() {
+        let cfg = json!({
+            "enabled": true,
+            "items": { "left": [], "center": [], "right": ["volume", "battery"] },
+            "widgets": {
+                "volume": { "icon": "S", "pad_zero": true },
+                "battery": { "icon": "P", "pad_zero": true }
+            }
+        });
+        let mut bc = BarContent::new();
+        let mut sys = base_sys(5_000);
+        sys.volume = VolumeInfo { available: true, percent: 7.0, muted: true };
+        sys.battery = BatteryInfo { available: true, percent: 99.0, status: "Charging".into() };
+        let items = bc.collect(&cfg, &sys, &Snapshot::default(), 5_000);
+        let vol = items.iter().find(|i| i.id == "volume").unwrap();
+        let bat = items.iter().find(|i| i.id == "battery").unwrap();
+        assert_eq!(vol.text, "$ 07");
+        assert_eq!(bat.text, "C 99");
+    }
+
+    #[test]
+    fn formatting_helpers() {
+        assert_eq!(format_number(3.0, 0, true), "03");
+        assert_eq!(format_number(4.3, 1, true), "04.3");
+        assert_eq!(format_number(99.0, 0, true), "99");
+        assert_eq!(format_number(7.0, 0, false), "7");
+        assert_eq!(join_icon("C", "", "03", ""), "C 03");
+        assert_eq!(join_icon("", "", "03", ""), "03");
+        assert_eq!(join_icon("T", "<", "46", ">"), "T <46>");
+    }
+}

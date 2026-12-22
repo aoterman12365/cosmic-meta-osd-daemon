@@ -106,7 +106,8 @@ cargo test
 - `icons.json` — `app_id -> PNG 绝对路径` 映射及图标元数据
 - `icons/icon-<hash>.png` — 预渲染 RGBA 图标（哈希包含 `app_id|icon_path|icon_px`，主题/尺寸变化不会与旧缓存冲突）
 - `system.json` — 系统指标：电池百分比、温度（°C）、CPU 百分比、内存百分比、网络状态/流量、音量
-- `control.sock` — 前端动作通道：接收 `activate_workspace` / `focus_window` / `refresh` / `set_interests` 请求
+- `bar-items.json` — 后端生成的完整顶栏 item（`id`、`text`、字体、颜色、槽位、island/order、`beat`），前端只读取渲染；显示项布局与提醒阈值在后端 `backend.json` 的 `bar_content` 中配置
+- `control.sock` — 前端动作通道：接收 `activate_workspace` / `focus_window` / `refresh` / `set_interests` / `trigger_alert` 请求
 
 `state.json`：
 
@@ -205,6 +206,7 @@ cargo test
 - 网络：`/proc/net/route` 默认路由接口 + `/sys/class/net` 类型/状态 + `/proc/net/dev` 速率
 - 音量：优先 `wpctl get-volume @DEFAULT_AUDIO_SINK@`，回退 `pactl`；未声明需要 `volume` 时不会执行命令
 - 某项硬件不存在时对应 `available` 为 `false`；`system_poll_ms` 控制刷新频率，`updated_ms` 同样使用 `CLOCK_MONOTONIC` 毫秒。
+- `bar-items.json` 在 daemon 循环中按需重新生成（时钟每秒、每次系统采样后、工作区/配置/手动触发变化后），仅在内容变化时原子写入。温度 `high` / `hysteresis` / `samples` / `cooldown_ms` 等提醒状态和单调递增的 `beat` 计数保存在后端内存中，前端重启不会丢失。
 - 前端通过 `{"action":"set_interests","metrics":["battery","temperature","cpu","memory","network","volume"]}` 声明兴趣；集合为空时停止系统采样与写入，以保持未启用组件时低开销。`--dump-system` 不经过兴趣过滤，输出全部字段。
 
 ### `control.sock`
@@ -216,6 +218,7 @@ cargo test
 {"action":"focus_window","id":"window-identifier"}
 {"action":"refresh"}
 {"action":"set_interests","metrics":["cpu","memory","network","volume"]}
+{"action":"trigger_alert","widget":"cpu"}
 ```
 
 provider 实现：
