@@ -437,26 +437,30 @@ impl BarContent {
             }
             "cpu" => {
                 if sys.cpu.available && fresh {
-                    let num = format_number(sys.cpu.percent, 0, val_bool(wcfg, "pad_zero", true));
-                    (join_icon(&icon, &prefix, &num, &suffix), color, align)
+                    let text = format_numeric(
+                        "cpu", sys.cpu.percent, sys.cpu.percent, wcfg, 0, true,
+                    );
+                    (join_icon(&icon, &prefix, &text, &suffix), color, align)
                 } else {
                     (join_icon(&icon, &prefix, "--", &suffix), color, align)
                 }
             }
             "memory" => {
                 if sys.memory.available && fresh {
-                    let dec = val_i64(wcfg, "decimals", 1).clamp(0, 3) as usize;
-                    let num = format_number(sys.memory.used_gb, dec, val_bool(wcfg, "pad_zero", true));
-                    (join_icon(&icon, &prefix, &num, &suffix), color, align)
+                    let text = format_numeric(
+                        "memory", sys.memory.used_gb, sys.memory.percent, wcfg, 1, true,
+                    );
+                    (join_icon(&icon, &prefix, &text, &suffix), color, align)
                 } else {
                     (join_icon(&icon, &prefix, "--", &suffix), color, align)
                 }
             }
             "temperature" => {
                 if sys.temperature.available && fresh {
-                    let dec = val_i64(wcfg, "decimals", 0).clamp(0, 3) as usize;
-                    let num = format_number(sys.temperature.celsius, dec, val_bool(wcfg, "pad_zero", false));
-                    (join_icon(&icon, &prefix, &num, &suffix), color, align)
+                    let text = format_numeric(
+                        "temperature", sys.temperature.celsius, sys.temperature.celsius, wcfg, 0, false,
+                    );
+                    (join_icon(&icon, &prefix, &text, &suffix), color, align)
                 } else {
                     (join_icon(&icon, &prefix, "--", &suffix), color, align)
                 }
@@ -464,11 +468,12 @@ impl BarContent {
             "battery" => {
                 if sys.battery.available && fresh {
                     if sys.battery.status.to_ascii_lowercase().contains("charging") {
-                        icon = "C".to_string();
+                        icon = val_str(wcfg, "charging_icon", "C").to_string();
                     }
-                    let dec = val_i64(wcfg, "decimals", 0).clamp(0, 3) as usize;
-                    let num = format_number(sys.battery.percent, dec, val_bool(wcfg, "pad_zero", true));
-                    (join_icon(&icon, &prefix, &num, &suffix), color, align)
+                    let text = format_numeric(
+                        "battery", sys.battery.percent, sys.battery.percent, wcfg, 0, true,
+                    );
+                    (join_icon(&icon, &prefix, &text, &suffix), color, align)
                 } else {
                     (join_icon(&icon, &prefix, "--", &suffix), color, align)
                 }
@@ -476,10 +481,12 @@ impl BarContent {
             "volume" => {
                 if sys.volume.available && fresh {
                     if sys.volume.muted {
-                        icon = "$".to_string();
+                        icon = val_str(wcfg, "muted_icon", "$").to_string();
                     }
-                    let num = format_number(sys.volume.percent, 0, val_bool(wcfg, "pad_zero", true));
-                    (join_icon(&icon, &prefix, &num, &suffix), color, align)
+                    let text = format_numeric(
+                        "volume", sys.volume.percent, sys.volume.percent, wcfg, 0, true,
+                    );
+                    (join_icon(&icon, &prefix, &text, &suffix), color, align)
                 } else {
                     (join_icon(&icon, &prefix, "--", &suffix), color, align)
                 }
@@ -608,6 +615,76 @@ fn format_local(fmt: &str) -> String {
         )
     };
     String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+fn format_numeric(
+    kind: &str,
+    value: f32,
+    fraction_value: f32,
+    wcfg: Option<&Value>,
+    default_decimals: i64,
+    default_pad: bool,
+) -> String {
+    let display = val_str(wcfg, "display", "value").to_ascii_lowercase();
+    if display == "braille_gauge" || display == "gauge" || display == "dot_gauge" {
+        let min = val_f32(wcfg, "gauge_min", if kind == "temperature" { 20.0 } else { 0.0 });
+        let max = val_f32(wcfg, "gauge_max", 100.0).max(min + 0.01);
+        let frac = ((fraction_value - min) / (max - min)).clamp(0.0, 1.0);
+        return if display == "braille_gauge" {
+            braille_gauge_char(frac).to_string()
+        } else {
+            let dots = val_i64(wcfg, "gauge_dots", 6).clamp(1, 16) as usize;
+            let filled = val_str(wcfg, "gauge_filled", "●");
+            let empty = val_str(wcfg, "gauge_empty", "○");
+            let n = (frac * dots as f32).round().clamp(0.0, dots as f32) as usize;
+            format!("{}{}", filled.repeat(n), empty.repeat(dots.saturating_sub(n)))
+        };
+    }
+    let dec = val_i64(wcfg, "decimals", default_decimals).clamp(0, 3) as usize;
+    let pad = val_bool(wcfg, "pad_zero", default_pad);
+    let num = format_number(value, dec, pad);
+    if display == "braille" {
+        let sign = val_bool(wcfg, "braille_number_sign", true);
+        let mut out = String::new();
+        if sign {
+            out.push('\u{283c}');
+        }
+        out.push_str(&braille_digits(&num));
+        out
+    } else {
+        num
+    }
+}
+
+fn braille_digits(s: &str) -> String {
+    const DIGITS: [char; 10] = [
+        '\u{281a}', '\u{2801}', '\u{2803}', '\u{2809}', '\u{2819}',
+        '\u{2811}', '\u{280b}', '\u{281b}', '\u{2813}', '\u{280a}',
+    ];
+    let mut out = String::new();
+    for ch in s.chars() {
+        if let Some(d) = ch.to_digit(10) {
+            out.push(DIGITS[d as usize]);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn braille_gauge_char(frac: f32) -> char {
+    // Fill one 2x4 Braille cell bottom-up: left column then right column.
+    const ORDER: [u32; 8] = [0x40, 0x04, 0x02, 0x01, 0x80, 0x20, 0x10, 0x08];
+    let frac = frac.clamp(0.0, 1.0);
+    let mut n = (frac * 8.0).round() as usize;
+    if frac > 0.0 && n == 0 {
+        n = 1;
+    }
+    let mut mask = 0u32;
+    for &bit in ORDER.iter().take(n.min(8)) {
+        mask |= bit;
+    }
+    char::from_u32(0x2800 + mask).unwrap_or(' ')
 }
 
 fn default_delta(kind: &str) -> f32 {
@@ -793,6 +870,22 @@ mod tests {
         assert!(!BarContent::needs_notifications(&cfg) == false);
         let empty = json!({"enabled": true, "items": {"left": [], "center": [], "right": []}});
         assert!(!BarContent::needs_notifications(&empty));
+    }
+
+    #[test]
+    fn numeric_display_modes() {
+        let cfg = json!({
+            "display": "braille",
+            "braille_number_sign": true
+        });
+        let s = format_numeric("cpu", 3.0, 3.0, Some(&cfg), 0, true);
+        assert_eq!(s, "\u{283c}\u{281a}\u{2809}");
+        assert_eq!(braille_digits("03"), "\u{281a}\u{2809}");
+        let g = json!({"display": "braille_gauge"});
+        assert_eq!(format_numeric("cpu", 0.0, 0.0, Some(&g), 0, true), "\u{2800}");
+        assert_eq!(format_numeric("cpu", 100.0, 100.0, Some(&g), 0, true), "\u{28ff}");
+        let d = json!({"display": "dot_gauge", "gauge_dots": 4});
+        assert_eq!(format_numeric("battery", 50.0, 50.0, Some(&d), 0, true), "●●○○");
     }
 
     #[test]
