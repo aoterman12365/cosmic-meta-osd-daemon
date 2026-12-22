@@ -24,7 +24,7 @@ The frontend only reads the generated files; other panels, applets or scripts ca
 - 🧠 **Built-in Rust providers** (no more `.so` plugins):
   - `cosmic` — `wayland-client` + locally generated bindings from bundled protocol XML; streams `ext-workspace-v1` + `ext-foreign-toplevel-list-v1` + `cosmic-toplevel-info-unstable-v1` events on a background Wayland connection
   - `niri` — `niri msg --json workspaces/windows` (auto-discovers `$XDG_RUNTIME_DIR/niri.*.sock`)
-  - `sway` — `swaymsg -t get_workspaces/get_tree`, also supports scroll (`scroll-ipc.*.sock`, `scrollmsg`)
+  - `sway` — `swaymsg -t get_workspaces/get_tree`, also supports scroll (`scroll-ipc.*.sock`, `scrollmsg`); sets `fullscreen=true` when the focused workspace contains a fullscreen container
   - `hyprland` — `hyprctl -j workspaces/activeworkspace/clients`; `special:*` windows go into `scratchpad`
   - `mango` — `mmsg get all-tags/all-monitors/all-clients`; scratchpad windows go into `scratchpad`
 - 🗂 **Unified scratchpad output**: emitted as a regular workspace entry appended to `state.json.workspaces`, with its workspace name configured by `scratchpad_name` in `backend.json` (default `scratch`, e.g. `暂存`):
@@ -39,7 +39,8 @@ The frontend only reads the generated files; other panels, applets or scripts ca
 - ⚡ **Atomic updates** via `write(tmp) + rename()` for inotify consumers
 - 🔒 Directory permissions `0700`, file permissions `0600`
 - 💓 **Heartbeat & stale protection**: refreshes timestamps while Meta is held so the frontend hides stale OSDs
-- 📊 **System metrics sampling**: periodically samples battery, temperature, CPU and memory into `system.json` for the frontend system widget
+- 📊 **System metrics sampling**: samples battery, temperature, CPU, memory, network status/rate and volume into `system.json` on demand; the frontend can declare needed metrics via `set_interests`, so unused sources are not polled (e.g. no `wpctl` subprocess when volume is unused)
+- 🖥 **Fullscreen state**: `state.json` exposes a `fullscreen` boolean (supported by the sway provider) for the frontend's optional `hide_on_fullscreen` bar setting; the bar stays visible by default
 - 🎛 **Config hot reload**: `backend.json` reloads within about a second
 
 ## 📦 Dependencies
@@ -101,11 +102,11 @@ Directory permissions `0700`, JSON/PNG files `0600`.
 
 Files:
 
-- `state.json` — workspaces/windows (scratchpad is an extra workspace inside `workspaces`) + `meta_held` + `updated_ms`
+- `state.json` — workspaces/windows (scratchpad is an extra workspace inside `workspaces`) + `meta_held` + `fullscreen` + `updated_ms`
 - `icons.json` — `app_id -> absolute PNG path` map plus icon metadata
 - `icons/icon-<hash>.png` — pre-rendered RGBA icons (hash includes `app_id|icon_path|icon_px` so theme/size changes never collide with stale cache)
-- `system.json` — system metrics: battery percent, temperature (°C), CPU percent, memory percent
-- `control.sock` — frontend action channel: accepts `activate_workspace` / `refresh` requests and dispatches them through the active provider
+- `system.json` — system metrics: battery percent, temperature (°C), CPU percent, memory percent, network status/rate, volume
+- `control.sock` — frontend action channel: accepts `activate_workspace` / `focus_window` / `refresh` / `set_interests` requests
 
 `state.json`:
 
@@ -117,6 +118,7 @@ Files:
   "compositor": "cosmic",
   "pid": 44501,
   "meta_held": true,
+  "fullscreen": false,
   "workspaces": [
     {
       "id": 1,
@@ -183,7 +185,16 @@ In `workspaces[]`, `index` is a provider-independent 1-based workspace ordinal, 
   "battery": { "available": true, "percent": 78.0, "status": "Discharging" },
   "temperature": { "available": true, "celsius": 47.0 },
   "cpu": { "available": true, "percent": 12.5 },
-  "memory": { "available": true, "percent": 46.2 }
+  "memory": { "available": true, "percent": 46.2 },
+  "network": {
+    "available": true,
+    "connected": true,
+    "kind": "wifi",
+    "interface": "wlan0",
+    "rx_bps": 2048.0,
+    "tx_bps": 512.0
+  },
+  "volume": { "available": true, "percent": 40.0, "muted": false }
 }
 ```
 
@@ -191,7 +202,10 @@ In `workspaces[]`, `index` is a provider-independent 1-based workspace ordinal, 
 - Temperature: prefers CPU thermal zones such as `x86_pkg_temp` / `TCPU`, falls back to `coretemp` / `k10temp` hwmon sensors
 - CPU: delta from `/proc/stat`
 - Memory: `MemTotal` and `MemAvailable` from `/proc/meminfo`
+- Network: default-route interface from `/proc/net/route`, kind/state from `/sys/class/net`, rates from `/proc/net/dev`
+- Volume: prefers `wpctl get-volume @DEFAULT_AUDIO_SINK@`, falls back to `pactl`; not executed unless `volume` is requested
 - Missing hardware sets the corresponding `available` to `false`; `system_poll_ms` controls the refresh interval and `updated_ms` also uses `CLOCK_MONOTONIC` milliseconds.
+- The frontend declares interests with `{"action":"set_interests","metrics":["battery","temperature","cpu","memory","network","volume"]}`; an empty set stops system sampling/writes to keep unused widgets at zero cost. `--dump-system` bypasses interest filtering and prints every field.
 
 ### `control.sock`
 
@@ -201,6 +215,7 @@ A `0600` Unix domain socket accepting newline-delimited JSON actions from the fr
 {"action":"activate_workspace","id":2,"name":"2"}
 {"action":"focus_window","id":"window-identifier"}
 {"action":"refresh"}
+{"action":"set_interests","metrics":["cpu","memory","network","volume"]}
 ```
 
 Provider mappings:

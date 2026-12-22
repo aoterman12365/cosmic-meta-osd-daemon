@@ -116,6 +116,47 @@ fn traverse(node: &Value, snap: &mut Snapshot) {
     }
 }
 
+fn active_tree_fullscreen(tree: &Value, active_workspace: &str) -> bool {
+    fn has_fullscreen_child(node: &Value) -> bool {
+        if let Some(nodes) = node.get("nodes").and_then(|n| n.as_array()) {
+            for n in nodes {
+                if j_i64(n, "fullscreen_mode", 0) > 0 || has_fullscreen_child(n) {
+                    return true;
+                }
+            }
+        }
+        if let Some(nodes) = node.get("floating_nodes").and_then(|n| n.as_array()) {
+            for n in nodes {
+                if j_i64(n, "fullscreen_mode", 0) > 0 || has_fullscreen_child(n) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    fn find_workspace<'a>(node: &'a Value, name: &str) -> Option<&'a Value> {
+        if j_str(node, "type") == Some("workspace") && j_str(node, "name") == Some(name) {
+            return Some(node);
+        }
+        for key in ["nodes", "floating_nodes"] {
+            if let Some(nodes) = node.get(key).and_then(|n| n.as_array()) {
+                for n in nodes {
+                    if let Some(found) = find_workspace(n, name) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        None
+    }
+    if active_workspace.is_empty() {
+        return false;
+    }
+    find_workspace(tree, active_workspace)
+        .map(has_fullscreen_child)
+        .unwrap_or(false)
+}
+
 impl Provider for SwayProvider {
     fn name(&self) -> &'static str {
         "sway"
@@ -152,10 +193,14 @@ impl Provider for SwayProvider {
         let ws_root = run_json(cmd, "get_workspaces")?;
         let tree = run_json(cmd, "get_tree").ok();
         let mut snap = Snapshot::default();
+        let mut active_workspace = String::new();
         if let Some(arr) = ws_root.as_array() {
             for (i, o) in arr.iter().enumerate() {
                 let num = j_i64(o, "num", i as i64 + 1);
                 let name = j_str(o, "name").map(|s| s.to_string()).unwrap_or_default();
+                if j_bool(o, "focused", false) {
+                    active_workspace = name.clone();
+                }
                 snap.workspaces.push(WorkspaceInfo {
                     id: num,
                     index: i as i64 + 1,
@@ -169,6 +214,7 @@ impl Provider for SwayProvider {
         }
         if let Some(tree) = tree {
             traverse(&tree, &mut snap);
+            snap.fullscreen = active_tree_fullscreen(&tree, &active_workspace);
         }
         Ok(snap)
     }

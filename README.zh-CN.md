@@ -24,7 +24,7 @@
 - 🧠 **内置 Rust providers**（不再是 `.so` 插件）：
   - `cosmic` — 使用 `wayland-client` + 本地协议 XML 生成的绑定，在后台 Wayland 连接上流式接收 `ext-workspace-v1` + `ext-foreign-toplevel-list-v1` + `cosmic-toplevel-info-unstable-v1` 变化
   - `niri` — `niri msg --json workspaces/windows`（自动发现 `$XDG_RUNTIME_DIR/niri.*.sock`）
-  - `sway` — `swaymsg -t get_workspaces/get_tree`，同时兼容 scroll（`scroll-ipc.*.sock`、`scrollmsg`）
+  - `sway` — `swaymsg -t get_workspaces/get_tree`，同时兼容 scroll（`scroll-ipc.*.sock`、`scrollmsg`）；当前工作区存在全屏容器时设置 `fullscreen=true`
   - `hyprland` — `hyprctl -j workspaces/activeworkspace/clients`，`special:*` 窗口归入 `scratchpad`
   - `mango` — `mmsg get all-tags/all-monitors/all-clients`，scratchpad 窗口归入 `scratchpad`
 - 🗂 **暂存区统一输出**：不是单独的协议字段，而是作为一个普通工作区条目追加到 `state.json.workspaces`，工作区名称由 `backend.json` 的 `scratchpad_name` 配置（默认 `scratch`，例如可设为 `暂存`）：
@@ -39,7 +39,8 @@
 - ⚡ **原子更新**：`write(tmp) + rename()` 更新状态文件，方便 inotify 监听
 - 🔒 目录权限 `0700`、文件权限 `0600`
 - 💓 **心跳与过期保护**：Meta 按住期间持续刷新时间戳；守护进程异常退出后前端自动隐藏旧 OSD
-- 📊 **系统指标采样**：电池、温度、CPU、内存定时采样并写入 `system.json`，供前端 system widget 显示
+- 📊 **系统指标采样**：电池、温度、CPU、内存、网络状态/流量、音量按需采样并写入 `system.json`；前端可通过 `set_interests` 声明当前需要的指标，不需要时不轮询对应数据（例如不执行 `wpctl`）
+- 🖥 **全屏状态**：`state.json` 提供 `fullscreen` 布尔值（sway 等 provider 支持），供前端可选的 `hide_on_fullscreen` 使用；默认不影响顶栏显示
 - 🎛 **配置热加载**：约 1 秒内热加载 `backend.json`
 
 ## 📦 依赖
@@ -101,11 +102,11 @@ cargo test
 
 文件：
 
-- `state.json` — 当前工作区/窗口状态（暂存区作为额外工作区包含在 `workspaces` 中）+ `meta_held` + `updated_ms`
+- `state.json` — 当前工作区/窗口状态（暂存区作为额外工作区包含在 `workspaces` 中）+ `meta_held` + `fullscreen` + `updated_ms`
 - `icons.json` — `app_id -> PNG 绝对路径` 映射及图标元数据
 - `icons/icon-<hash>.png` — 预渲染 RGBA 图标（哈希包含 `app_id|icon_path|icon_px`，主题/尺寸变化不会与旧缓存冲突）
-- `system.json` — 系统指标：电池百分比、温度（°C）、CPU 百分比、内存百分比
-- `control.sock` — 前端动作通道：接收 `activate_workspace` / `refresh` 请求并按当前 provider 切换工作区
+- `system.json` — 系统指标：电池百分比、温度（°C）、CPU 百分比、内存百分比、网络状态/流量、音量
+- `control.sock` — 前端动作通道：接收 `activate_workspace` / `focus_window` / `refresh` / `set_interests` 请求
 
 `state.json`：
 
@@ -117,6 +118,7 @@ cargo test
   "compositor": "cosmic",
   "pid": 44501,
   "meta_held": true,
+  "fullscreen": false,
   "workspaces": [
     {
       "id": 1,
@@ -183,7 +185,16 @@ cargo test
   "battery": { "available": true, "percent": 78.0, "status": "Discharging" },
   "temperature": { "available": true, "celsius": 47.0 },
   "cpu": { "available": true, "percent": 12.5 },
-  "memory": { "available": true, "percent": 46.2 }
+  "memory": { "available": true, "percent": 46.2 },
+  "network": {
+    "available": true,
+    "connected": true,
+    "kind": "wifi",
+    "interface": "wlan0",
+    "rx_bps": 2048.0,
+    "tx_bps": 512.0
+  },
+  "volume": { "available": true, "percent": 40.0, "muted": false }
 }
 ```
 
@@ -191,7 +202,10 @@ cargo test
 - 温度：优先 `x86_pkg_temp` / `TCPU` 等 CPU thermal zone，回退 `coretemp` / `k10temp` hwmon
 - CPU：`/proc/stat` 差值计算
 - 内存：`/proc/meminfo` 的 `MemTotal` 和 `MemAvailable`
+- 网络：`/proc/net/route` 默认路由接口 + `/sys/class/net` 类型/状态 + `/proc/net/dev` 速率
+- 音量：优先 `wpctl get-volume @DEFAULT_AUDIO_SINK@`，回退 `pactl`；未声明需要 `volume` 时不会执行命令
 - 某项硬件不存在时对应 `available` 为 `false`；`system_poll_ms` 控制刷新频率，`updated_ms` 同样使用 `CLOCK_MONOTONIC` 毫秒。
+- 前端通过 `{"action":"set_interests","metrics":["battery","temperature","cpu","memory","network","volume"]}` 声明兴趣；集合为空时停止系统采样与写入，以保持未启用组件时低开销。`--dump-system` 不经过兴趣过滤，输出全部字段。
 
 ### `control.sock`
 
@@ -201,6 +215,7 @@ cargo test
 {"action":"activate_workspace","id":2,"name":"2"}
 {"action":"focus_window","id":"window-identifier"}
 {"action":"refresh"}
+{"action":"set_interests","metrics":["cpu","memory","network","volume"]}
 ```
 
 provider 实现：

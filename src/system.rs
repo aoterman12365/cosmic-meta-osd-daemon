@@ -1,6 +1,8 @@
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct BatteryInfo {
@@ -27,6 +29,23 @@ pub struct MemoryInfo {
     pub percent: f32,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct NetworkInfo {
+    pub available: bool,
+    pub connected: bool,
+    pub kind: String,
+    pub interface: String,
+    pub rx_bps: f64,
+    pub tx_bps: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct VolumeInfo {
+    pub available: bool,
+    pub percent: f32,
+    pub muted: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SystemSnapshot {
     pub version: u32,
@@ -35,28 +54,43 @@ pub struct SystemSnapshot {
     pub temperature: TemperatureInfo,
     pub cpu: CpuInfo,
     pub memory: MemoryInfo,
+    pub network: NetworkInfo,
+    pub volume: VolumeInfo,
 }
 
 pub struct SystemSampler {
     last_cpu: Option<(u64, u64)>,
+    last_net: Option<(String, u64, u64, i64)>,
 }
 
 impl SystemSampler {
     pub fn new() -> Self {
         Self {
             last_cpu: read_cpu_times().map(|(busy, total)| (busy, total)),
+            last_net: None,
         }
     }
 
-    pub fn sample(&mut self, now_ms: i64) -> SystemSnapshot {
-        let cpu = self.sample_cpu();
+    pub fn sample(&mut self, now_ms: i64, interests: Option<&HashSet<String>>) -> SystemSnapshot {
+        let wants = |name: &str| interests.map(|s| s.contains(name)).unwrap_or(true);
+        let cpu = if wants("cpu") {
+            self.sample_cpu()
+        } else {
+            CpuInfo::default()
+        };
         SystemSnapshot {
-            version: 1,
+            version: 2,
             updated_ms: now_ms,
-            battery: read_battery(),
-            temperature: read_temperature(),
+            battery: if wants("battery") { read_battery() } else { BatteryInfo::default() },
+            temperature: if wants("temperature") { read_temperature() } else { TemperatureInfo::default() },
             cpu,
-            memory: read_memory(),
+            memory: if wants("memory") { read_memory() } else { MemoryInfo::default() },
+            network: if wants("network") {
+                self.sample_network(now_ms)
+            } else {
+                NetworkInfo::default()
+            },
+            volume: if wants("volume") { read_volume() } else { VolumeInfo::default() },
         }
     }
 
@@ -81,6 +115,156 @@ impl SystemSampler {
             percent,
         }
     }
+
+    fn sample_network(&mut self, now_ms: i64) -> NetworkInfo {
+        let Some(iface) = default_route_interface() else {
+            self.last_net = None;
+            return NetworkInfo {
+                available: true,
+                connected: false,
+                kind: "offline".into(),
+                ..NetworkInfo::default()
+            };
+        };
+        let base = Path::new("/sys/class/net").join(&iface);
+        let state = fs::read_to_string(base.join("operstate"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let connected = state != "down" && state != "notpresent" && state != "lowerlayerdown";
+        let has_wireless = base.join("wireless").exists() || iface.starts_with("wl");
+        let kind = if has_wireless {
+            "wifi"
+        } else if iface.starts_with("en") || iface.starts_with("eth") {
+            "ethernet"
+        } else {
+            "other"
+        };
+        let bytes = read_net_bytes(&iface);
+        let mut rx_bps = 0.0f64;
+        let mut tx_bps = 0.0f64;
+        if let Some((rx, tx)) = bytes {
+            if let Some((last_iface, last_rx, last_tx, last_ms)) = &self.last_net {
+                if last_iface == &iface && now_ms > *last_ms {
+                    let dt = (now_ms - *last_ms) as f64 / 1000.0;
+                    if dt > 0.0 {
+                        rx_bps = rx.saturating_sub(*last_rx) as f64 / dt;
+                        tx_bps = tx.saturating_sub(*last_tx) as f64 / dt;
+                    }
+                }
+            }
+            self.last_net = Some((iface.clone(), rx, tx, now_ms));
+        }
+        NetworkInfo {
+            available: true,
+            connected,
+            kind: kind.to_string(),
+            interface: iface,
+            rx_bps,
+            tx_bps,
+        }
+    }
+}
+
+fn default_route_interface() -> Option<String> {
+    let text = fs::read_to_string("/proc/net/route").ok()?;
+    let mut best: Option<(u32, String)> = None;
+    for line in text.lines().skip(1) {
+        let mut it = line.split_whitespace();
+        let iface = it.next()?.to_string();
+        let dest = it.next()?;
+        let _gateway = it.next()?;
+        let flags = u32::from_str_radix(it.next()?, 16).ok()?;
+        let _refcnt = it.next()?;
+        let _use = it.next()?;
+        let metric = it.next()?.parse::<u32>().unwrap_or(u32::MAX);
+        let mask = it.next().unwrap_or("0");
+        if dest == "00000000" && mask == "00000000" && (flags & 0x1) != 0 {
+            if best.as_ref().map(|(m, _)| metric < *m).unwrap_or(true) {
+                best = Some((metric, iface));
+            }
+        }
+    }
+    best.map(|(_, i)| i)
+}
+
+fn read_net_bytes(iface: &str) -> Option<(u64, u64)> {
+    let text = fs::read_to_string("/proc/net/dev").ok()?;
+    for line in text.lines().skip(2) {
+        let Some((name, rest)) = line.split_once(':') else {
+            continue;
+        };
+        if name.trim() != iface {
+            continue;
+        }
+        let cols: Vec<&str> = rest.split_whitespace().collect();
+        if cols.len() < 9 {
+            return None;
+        }
+        let rx = cols[0].parse::<u64>().ok()?;
+        let tx = cols[8].parse::<u64>().ok()?;
+        return Some((rx, tx));
+    }
+    None
+}
+
+fn read_volume() -> VolumeInfo {
+    if let Ok(out) = Command::new("wpctl")
+        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(v) = parse_wpctl_volume(&text) {
+                return v;
+            }
+        }
+    }
+    if let Ok(out) = Command::new("pactl")
+        .args(["get-sink-volume", "@DEFAULT_SINK@"])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(percent) = parse_pactl_percent(&text) {
+                let muted = Command::new("pactl")
+                    .args(["get-sink-mute", "@DEFAULT_SINK@"])
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).contains("yes"))
+                    .unwrap_or(false);
+                return VolumeInfo {
+                    available: true,
+                    percent,
+                    muted,
+                };
+            }
+        }
+    }
+    VolumeInfo::default()
+}
+
+pub fn parse_wpctl_volume(text: &str) -> Option<VolumeInfo> {
+    // "Volume: 0.40" or "Volume: 0.40 [MUTED]"
+    let rest = text.split("Volume:").nth(1)?;
+    let num = rest.split_whitespace().next()?;
+    let volume = num.parse::<f32>().ok()?;
+    Some(VolumeInfo {
+        available: true,
+        percent: (volume * 100.0).clamp(0.0, 150.0),
+        muted: text.contains("[MUTED]") || text.contains("MUTED"),
+    })
+}
+
+fn parse_pactl_percent(text: &str) -> Option<f32> {
+    for part in text.split_whitespace() {
+        if let Some(v) = part.strip_suffix('%') {
+            if let Ok(p) = v.parse::<f32>() {
+                return Some(p.clamp(0.0, 150.0));
+            }
+        }
+    }
+    None
 }
 
 fn read_cpu_times() -> Option<(u64, u64)> {

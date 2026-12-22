@@ -29,4 +29,6 @@ pub struct Snapshot {
     pub workspaces: Vec<WorkspaceInfo>,
     #[serde(default)]
     pub scratchpad: Vec<WindowInfo>,
+    #[serde(default)]
+    pub fullscreen: bool,
 }

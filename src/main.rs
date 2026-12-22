@@ -12,6 +12,7 @@ use crate::icons::IconResolver;
 use crate::providers::{select_provider, Provider};
 use crate::state::{Snapshot, WorkspaceInfo};
 use crate::system::SystemSampler;
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -283,6 +284,7 @@ struct Daemon {
     system_path: PathBuf,
     system_sampler: SystemSampler,
     system_check_at: i64,
+    interests: Option<HashSet<String>>,
     refresh_at: Option<i64>,
     rescan_at: i64,
     icon_retry_at: i64,
@@ -386,6 +388,23 @@ impl Daemon {
                 self.fetch_and_apply();
                 self.write_state(false);
             }
+            "set_interests" => {
+                let mut next = HashSet::new();
+                if let Some(arr) = v.get("metrics").and_then(|x| x.as_array()) {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            if matches!(s, "battery" | "temperature" | "cpu" | "memory" | "network" | "volume") {
+                                next.insert(s.to_string());
+                            }
+                        }
+                    }
+                }
+                let changed = self.interests.as_ref() != Some(&next);
+                self.interests = Some(next);
+                if changed {
+                    self.write_system();
+                }
+            }
             "focus_window" => {
                 let id = crate::json_util::j_str(&v, "id").unwrap_or("").to_string();
                 match self.provider.focus_window(&id) {
@@ -435,7 +454,7 @@ impl Daemon {
 
     fn state_key(&self) -> String {
         let workspaces = materialized_workspaces(&self.snapshot, self.icon_resolver.config());
-        serde_json::to_string(&(&workspaces, self.meta_held)).unwrap_or_default()
+        serde_json::to_string(&(&workspaces, self.meta_held, self.snapshot.fullscreen)).unwrap_or_default()
     }
 
     fn write_state(&mut self, force: bool) {
@@ -451,6 +470,7 @@ impl Daemon {
             "compositor": self.provider.name(),
             "pid": std::process::id(),
             "meta_held": self.meta_held,
+            "fullscreen": self.snapshot.fullscreen,
             "workspaces": workspaces,
         });
         let Ok(text) = serde_json::to_string(&value) else {
@@ -581,7 +601,14 @@ impl Daemon {
     }
 
     fn write_system(&mut self) {
-        let snap = self.system_sampler.sample(now_ms());
+        if let Some(set) = &self.interests {
+            if set.is_empty() {
+                return;
+            }
+        }
+        let snap = self
+            .system_sampler
+            .sample(now_ms(), self.interests.as_ref());
         let Ok(text) = serde_json::to_string(&snap) else {
             return;
         };
@@ -742,7 +769,7 @@ fn main() {
     }
     if dump_system {
         let mut sampler = SystemSampler::new();
-        let snap = sampler.sample(now_ms());
+        let snap = sampler.sample(now_ms(), None);
         println!("{}", serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()));
         return;
     }
@@ -808,6 +835,7 @@ fn main() {
         system_path,
         system_sampler: SystemSampler::new(),
         system_check_at: 0,
+        interests: None,
         refresh_at: None,
         rescan_at: 0,
         icon_retry_at: 0,
