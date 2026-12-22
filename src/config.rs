@@ -11,6 +11,7 @@ pub struct BackendConfig {
     pub system_poll_ms: u64,
     pub workspace_slots: Vec<String>,
     pub workspace_count: u32,
+    pub bar_content: serde_json::Value,
 }
 
 impl Default for BackendConfig {
@@ -30,6 +31,7 @@ impl Default for BackendConfig {
             system_poll_ms: 2000,
             workspace_slots: Vec::new(),
             workspace_count: 0,
+            bar_content: serde_json::Value::Null,
         }
     }
 }
@@ -43,6 +45,7 @@ struct RawConfig {
     system_poll_ms: Option<i64>,
     workspace_slots: Option<Vec<serde_json::Value>>,
     workspace_count: Option<i64>,
+    bar_content: Option<serde_json::Value>,
 }
 
 pub fn config_path() -> PathBuf {
@@ -114,6 +117,11 @@ pub fn load_config(path: &PathBuf) -> BackendConfig {
     }
     if let Some(count) = raw.workspace_count {
         cfg.workspace_count = count.clamp(0, 64) as u32;
+    }
+    if let Some(bc) = raw.bar_content {
+        if bc.is_object() {
+            cfg.bar_content = bc;
+        }
     }
     cfg
 }

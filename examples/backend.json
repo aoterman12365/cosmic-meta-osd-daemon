@@ -11,5 +11,106 @@
   ],
   "scratchpad_name": "scratch",
   "system_poll_ms": 2000,
-  "workspace_count": 0
+  "workspace_count": 0,
+  "bar_content": {
+    "enabled": true,
+    "danger_color": "#ff6b6b",
+    "items": {
+      "left": [
+        "cpu",
+        "memory",
+        "temperature"
+      ],
+      "center": [
+        "network",
+        "clock",
+        "bar-workspaces"
+      ],
+      "right": [
+        "volume",
+        "battery"
+      ]
+    },
+    "widgets": {
+      "clock": {
+        "format": "%H:%M",
+        "anchor": "center",
+        "slots": 5
+      },
+      "bar-workspaces": {
+        "current_only": true,
+        "font_size": 12,
+        "slots": 2
+      },
+      "cpu": {
+        "prefix": "",
+        "suffix": "",
+        "alert": {
+          "high": 78,
+          "delta": 22,
+          "cooldown_ms": 4500
+        },
+        "pad_zero": true,
+        "icon": "C",
+        "slots": 5
+      },
+      "memory": {
+        "prefix": "",
+        "suffix": "",
+        "alert": {
+          "high": 88,
+          "delta": 6,
+          "cooldown_ms": 7000
+        },
+        "decimals": 1,
+        "pad_zero": true,
+        "icon": "R",
+        "slots": 6
+      },
+      "temperature": {
+        "prefix": "",
+        "suffix": "",
+        "alert": {
+          "high": 85,
+          "hysteresis": 5,
+          "samples": 3,
+          "cooldown_ms": 60000
+        },
+        "icon": "T",
+        "slots": 4
+      },
+      "volume": {
+        "prefix": "",
+        "suffix": "",
+        "alert": {
+          "cooldown_ms": 450
+        },
+        "icon": "S",
+        "slots": 4,
+        "pad_zero": true
+      },
+      "battery": {
+        "prefix": "",
+        "suffix": "",
+        "alert": {
+          "low": 15,
+          "cooldown_ms": 2500
+        },
+        "icon": "P",
+        "slots": 5,
+        "pad_zero": true
+      },
+      "network": {
+        "wifi_label": "WLAN",
+        "ethernet_label": "ETH",
+        "offline_label": "OFF",
+        "show_label": false,
+        "alert": {
+          "cooldown_ms": 2000
+        },
+        "glyph": "",
+        "slots": 2
+      }
+    }
+  }
 }

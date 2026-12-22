@@ -1,0 +1,573 @@
+use crate::state::Snapshot;
+use crate::system::SystemSnapshot;
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::ffi::CString;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct BarItem {
+    pub id: String,
+    pub text: String,
+    pub font: Option<String>,
+    pub font_size: Option<f32>,
+    pub weight: Option<u16>,
+    pub color: Option<String>,
+    pub island: Option<String>,
+    pub order: Option<i64>,
+    pub slots: Option<u32>,
+    pub align: Option<String>,
+    pub anchor_center: bool,
+    pub beat: u64,
+    pub visible: bool,
+}
+
+struct TriggerState {
+    baseline: Option<f32>,
+    last_scalar: Option<f32>,
+    last_bool: Option<bool>,
+    last_kind: Option<String>,
+    cooldown_until: i64,
+    initialized: bool,
+    temp_armed: bool,
+    temp_above_count: u32,
+}
+
+impl Default for TriggerState {
+    fn default() -> Self {
+        Self {
+            baseline: None,
+            last_scalar: None,
+            last_bool: None,
+            last_kind: None,
+            cooldown_until: 0,
+            initialized: false,
+            temp_armed: true,
+            temp_above_count: 0,
+        }
+    }
+}
+
+pub struct BarContent {
+    triggers: HashMap<String, TriggerState>,
+    danger: HashMap<String, bool>,
+    beats: HashMap<String, u64>,
+    last_system_updated_ms: i64,
+}
+
+impl BarContent {
+    pub fn new() -> Self {
+        Self {
+            triggers: HashMap::new(),
+            danger: HashMap::new(),
+            beats: HashMap::new(),
+            last_system_updated_ms: i64::MIN,
+        }
+    }
+
+    pub fn needed_metrics(cfg: &Value) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let items = cfg.get("items");
+        for island in ["left", "center", "right"] {
+            if let Some(arr) = items.and_then(|i| i.get(island)).and_then(|v| v.as_array()) {
+                for v in arr {
+                    if let Some(name) = v.as_str() {
+                        let base = name.split(':').next().unwrap_or(name);
+                        if matches!(base, "battery" | "temperature" | "cpu" | "memory" | "network" | "volume") {
+                            out.insert(base.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn trigger(&mut self, cfg: &Value, name: &str) -> bool {
+        let lower = name.trim().to_ascii_lowercase();
+        let name: &str = match lower.as_str() {
+            "temp" => "temperature",
+            "mem" | "ram" => "memory",
+            "bat" => "battery",
+            "net" | "wifi" => "network",
+            "vol" => "volume",
+            other => other,
+        };
+        let known = ["cpu", "memory", "temperature", "battery", "network", "volume", "clock", "bar-workspaces"];
+        if !known.contains(&name) {
+            return false;
+        }
+        let _ = cfg;
+        let beat = self.beats.entry(name.to_string()).or_insert(0);
+        *beat += 1;
+        true
+    }
+
+    fn update_semantics(&mut self, cfg: &Value, sys: &SystemSnapshot, now_ms: i64) {
+        if sys.updated_ms == self.last_system_updated_ms || sys.updated_ms <= 0 {
+            return;
+        }
+        self.last_system_updated_ms = sys.updated_ms;
+        for kind in ["cpu", "memory", "temperature", "battery", "network", "volume"] {
+            let wcfg = widget_cfg(cfg, kind);
+            let ac = wcfg.and_then(|v| v.get("alert"));
+            let st = self.triggers.entry(kind.to_string()).or_default();
+            let mut is_danger = false;
+            let mut emit = false;
+            let mut cooldown_ms = val_i64(ac, "cooldown_ms", default_cooldown(kind)).clamp(100, 60000);
+            match kind {
+                "temperature" => {
+                    if sys.temperature.available {
+                        let value = sys.temperature.celsius;
+                        let high_th = val_f32(ac, "high", 85.0);
+                        let hysteresis = val_f32(ac, "hysteresis", 5.0).max(0.0);
+                        let samples = val_i64(ac, "samples", 3).clamp(1, 20) as u32;
+                        is_danger = value >= high_th;
+                        if st.temp_armed {
+                            if value >= high_th {
+                                st.temp_above_count = st.temp_above_count.saturating_add(1);
+                                if st.temp_above_count >= samples {
+                                    if now_ms >= st.cooldown_until {
+                                        emit = true;
+                                        st.temp_armed = false;
+                                        st.temp_above_count = 0;
+                                        cooldown_ms = cooldown_ms.max(60000);
+                                        st.cooldown_until = now_ms + cooldown_ms;
+                                    } else {
+                                        st.temp_above_count = 0;
+                                    }
+                                }
+                            } else {
+                                st.temp_above_count = 0;
+                            }
+                        } else if value <= high_th - hysteresis {
+                            st.temp_armed = true;
+                            st.temp_above_count = 0;
+                        }
+                    }
+                }
+                "cpu" | "memory" => {
+                    let (available, value) = match kind {
+                        "cpu" => (sys.cpu.available, sys.cpu.percent),
+                        _ => (sys.memory.available, sys.memory.percent),
+                    };
+                    if available {
+                        let high_th = val_f32(ac, "high", default_high(kind));
+                        let delta = val_f32(ac, "delta", default_delta(kind)).max(0.1);
+                        is_danger = value >= high_th;
+                        if now_ms >= st.cooldown_until {
+                            if !st.initialized {
+                                st.baseline = Some(value);
+                                st.last_scalar = Some(value);
+                                st.initialized = true;
+                            } else {
+                                let base = st.baseline.unwrap_or(value);
+                                let jump = value - base;
+                                let crossed_high = value >= high_th
+                                    && st.last_scalar.map(|l| l < high_th).unwrap_or(false);
+                                if jump >= delta || crossed_high {
+                                    emit = true;
+                                }
+                                st.baseline = Some(base * 0.85 + value * 0.15);
+                                st.last_scalar = Some(value);
+                            }
+                        }
+                    }
+                }
+                "battery" => {
+                    if sys.battery.available {
+                        let status = sys.battery.status.to_ascii_lowercase();
+                        let charging = status.contains("charging") || status.contains("full");
+                        let low_th = val_f32(ac, "low", 15.0);
+                        is_danger = sys.battery.percent <= low_th;
+                        if now_ms >= st.cooldown_until {
+                            if !st.initialized {
+                                st.last_bool = Some(charging);
+                                st.last_scalar = Some(sys.battery.percent);
+                                st.initialized = true;
+                            } else {
+                                let changed = st.last_bool.map(|b| b != charging).unwrap_or(false);
+                                let crossed_low = sys.battery.percent <= low_th
+                                    && st.last_scalar.map(|p| p > low_th).unwrap_or(false);
+                                if changed || crossed_low {
+                                    emit = true;
+                                    cooldown_ms = cooldown_ms.max(1500);
+                                }
+                                st.last_bool = Some(charging);
+                                st.last_scalar = Some(sys.battery.percent);
+                            }
+                        }
+                    }
+                }
+                "network" => {
+                    if sys.network.available {
+                        let connected = sys.network.connected;
+                        let kind_str = format!("{}:{}", sys.network.kind, sys.network.interface);
+                        is_danger = !connected;
+                        if now_ms >= st.cooldown_until {
+                            if !st.initialized {
+                                st.last_bool = Some(connected);
+                                st.last_kind = Some(kind_str);
+                                st.initialized = true;
+                            } else {
+                                let changed = st.last_bool.map(|b| b != connected).unwrap_or(false)
+                                    || st.last_kind.as_deref() != Some(kind_str.as_str());
+                                if changed {
+                                    emit = true;
+                                }
+                                st.last_bool = Some(connected);
+                                st.last_kind = Some(kind_str);
+                            }
+                        }
+                    }
+                }
+                "volume" => {
+                    if sys.volume.available {
+                        let pct = sys.volume.percent + if sys.volume.muted { 1000.0 } else { 0.0 };
+                        if now_ms >= st.cooldown_until {
+                            if !st.initialized {
+                                st.last_scalar = Some(pct);
+                                st.initialized = true;
+                            } else {
+                                let prev = st.last_scalar.unwrap_or(pct);
+                                if (pct - prev).abs() >= 2.0 {
+                                    emit = true;
+                                    cooldown_ms = cooldown_ms.min(350);
+                                    st.last_scalar = Some(pct);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.danger.insert(kind.to_string(), is_danger);
+            if emit {
+                if kind != "temperature" {
+                    st.cooldown_until = now_ms + cooldown_ms;
+                }
+                let beat = self.beats.entry(kind.to_string()).or_insert(0);
+                *beat += 1;
+            }
+        }
+    }
+
+    pub fn collect(
+        &mut self,
+        cfg: &Value,
+        sys: &SystemSnapshot,
+        snap: &Snapshot,
+        now_ms: i64,
+    ) -> Vec<BarItem> {
+        if !val_bool(Some(cfg), "enabled", true) {
+            return Vec::new();
+        }
+        self.update_semantics(cfg, sys, now_ms);
+        let fresh = sys.updated_ms > 0 && now_ms - sys.updated_ms <= 5000;
+        let danger_color = cfg
+            .get("danger_color")
+            .and_then(|v| v.as_str())
+            .unwrap_or("#ff6b6b")
+            .to_string();
+        let items_cfg = cfg.get("items");
+        let mut out = Vec::new();
+        let slots = [
+            ("left", "left"),
+            ("center", "center"),
+            ("right", "right"),
+        ];
+        for (island, key) in slots {
+            let Some(arr) = items_cfg.and_then(|i| i.get(key)).and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for (idx, v) in arr.iter().enumerate() {
+                let Some(name) = v.as_str() else { continue };
+                let name = name.split(':').next().unwrap_or(name);
+                if let Some(mut item) = self.builtin_item(
+                    name,
+                    island,
+                    idx as i64,
+                    cfg,
+                    sys,
+                    snap,
+                    now_ms,
+                    fresh,
+                    &danger_color,
+                ) {
+                    item.island = Some(island.to_string());
+                    item.order = Some(idx as i64);
+                    out.push(item);
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn builtin_item(
+        &self,
+        name: &str,
+        island: &str,
+        order: i64,
+        cfg: &Value,
+        sys: &SystemSnapshot,
+        snap: &Snapshot,
+        now_ms: i64,
+        fresh: bool,
+        danger_color: &str,
+    ) -> Option<BarItem> {
+        let _ = now_ms;
+        let wcfg = widget_cfg(cfg, name);
+        let default_icon = match name {
+            "cpu" => "C",
+            "memory" => "R",
+            "temperature" => "T",
+            "volume" => "S",
+            "battery" => "P",
+            _ => "",
+        };
+        let mut icon = val_str(wcfg, "icon", default_icon).to_string();
+        let prefix = val_str(wcfg, "prefix", "").to_string();
+        let suffix = val_str(wcfg, "suffix", "").to_string();
+        let align = val_str(wcfg, "align", if matches!(name, "clock" | "bar-workspaces" | "network") { "center" } else { "right" }).to_string();
+        let slots_default: u32 = match name {
+            "cpu" => 5,
+            "memory" => 6,
+            "temperature" => 4,
+            "volume" => 4,
+            "battery" => 5,
+            "network" => 2,
+            "clock" => 5,
+            "bar-workspaces" => 2,
+            _ => 0,
+        };
+        let slots = val_i64(wcfg, "slots", slots_default as i64).clamp(0, 64) as u32;
+        let font = wcfg.and_then(|v| v.get("font")).and_then(|v| v.as_str()).map(|s| s.to_string());
+        let font_size = wcfg.and_then(|v| v.get("font_size")).and_then(|v| v.as_f64()).map(|v| v as f32);
+        let anchor_center = wcfg
+            .and_then(|v| v.get("anchor"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.eq_ignore_ascii_case("center"))
+            .unwrap_or(false);
+        let beat = *self.beats.get(name).unwrap_or(&0);
+        let is_danger = *self.danger.get(name).unwrap_or(&false);
+        let color = if is_danger {
+            Some(danger_color.to_string())
+        } else {
+            None
+        };
+        let (text, color_out, align_out) = match name {
+            "clock" => {
+                let fmt = val_str(wcfg, "format", "%H:%M").to_string();
+                (format_local(&fmt), None, "center".to_string())
+            }
+            "bar-workspaces" => {
+                let text = snap
+                    .workspaces
+                    .iter()
+                    .find(|w| w.active && !w.hidden)
+                    .map(|w| if w.index > 0 { w.index.to_string() } else { "1".into() })
+                    .unwrap_or_default();
+                (text, None, "center".to_string())
+            }
+            "cpu" => {
+                if sys.cpu.available && fresh {
+                    let num = format_number(sys.cpu.percent, 0, val_bool(wcfg, "pad_zero", true));
+                    (join_icon(&icon, &prefix, &num, &suffix), color, align)
+                } else {
+                    (join_icon(&icon, &prefix, "--", &suffix), color, align)
+                }
+            }
+            "memory" => {
+                if sys.memory.available && fresh {
+                    let dec = val_i64(wcfg, "decimals", 1).clamp(0, 3) as usize;
+                    let num = format_number(sys.memory.used_gb, dec, val_bool(wcfg, "pad_zero", true));
+                    (join_icon(&icon, &prefix, &num, &suffix), color, align)
+                } else {
+                    (join_icon(&icon, &prefix, "--", &suffix), color, align)
+                }
+            }
+            "temperature" => {
+                if sys.temperature.available && fresh {
+                    let dec = val_i64(wcfg, "decimals", 0).clamp(0, 3) as usize;
+                    let num = format_number(sys.temperature.celsius, dec, val_bool(wcfg, "pad_zero", false));
+                    (join_icon(&icon, &prefix, &num, &suffix), color, align)
+                } else {
+                    (join_icon(&icon, &prefix, "--", &suffix), color, align)
+                }
+            }
+            "battery" => {
+                if sys.battery.available && fresh {
+                    if sys.battery.status.to_ascii_lowercase().contains("charging") {
+                        icon = "C".to_string();
+                    }
+                    let dec = val_i64(wcfg, "decimals", 0).clamp(0, 3) as usize;
+                    let num = format_number(sys.battery.percent, dec, val_bool(wcfg, "pad_zero", true));
+                    (join_icon(&icon, &prefix, &num, &suffix), color, align)
+                } else {
+                    (join_icon(&icon, &prefix, "--", &suffix), color, align)
+                }
+            }
+            "volume" => {
+                if sys.volume.available && fresh {
+                    if sys.volume.muted {
+                        icon = "$".to_string();
+                    }
+                    let num = format_number(sys.volume.percent, 0, val_bool(wcfg, "pad_zero", true));
+                    (join_icon(&icon, &prefix, &num, &suffix), color, align)
+                } else {
+                    (join_icon(&icon, &prefix, "--", &suffix), color, align)
+                }
+            }
+            "network" => {
+                let glyph = val_str(wcfg, "glyph", "\u{f1eb}").to_string();
+                let label = val_str(wcfg, "wifi_label", "WLAN").to_string();
+                let show_label = val_bool(wcfg, "show_label", false);
+                let text = if !sys.network.available || !fresh {
+                    "--".to_string()
+                } else if show_label {
+                    if !sys.network.connected {
+                        val_str(wcfg, "offline_label", "OFF").to_string()
+                    } else {
+                        match sys.network.kind.as_str() {
+                            "ethernet" => val_str(wcfg, "ethernet_label", "ETH").to_string(),
+                            _ => label,
+                        }
+                    }
+                } else {
+                    glyph
+                };
+                let c = if sys.network.connected && sys.network.available {
+                    None
+                } else {
+                    Some("rgba(255,255,255,0.55)".to_string())
+                };
+                (text, c, "center".to_string())
+            }
+            _ => return None,
+        };
+        if text.trim().is_empty() {
+            return None;
+        }
+        let final_color = if name == "network" { color_out } else { color_out };
+        Some(BarItem {
+            id: name.to_string(),
+            text,
+            font,
+            font_size,
+            weight: Some(600),
+            color: final_color,
+            island: Some(island.to_string()),
+            order: Some(order),
+            slots: Some(slots),
+            align: Some(align_out),
+            anchor_center,
+            beat,
+            visible: true,
+        })
+    }
+}
+
+fn widget_cfg<'a>(cfg: &'a Value, name: &str) -> Option<&'a Value> {
+    cfg.get("widgets").and_then(|w| w.get(name))
+}
+
+fn val_f32(v: Option<&Value>, key: &str, def: f32) -> f32 {
+    match v.and_then(|v| v.get(key)) {
+        Some(Value::Number(n)) => n.as_f64().map(|x| x as f32).unwrap_or(def),
+        Some(Value::String(s)) => s.parse::<f32>().unwrap_or(def),
+        _ => def,
+    }
+}
+fn val_i64(v: Option<&Value>, key: &str, def: i64) -> i64 {
+    match v.and_then(|v| v.get(key)) {
+        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|x| x as i64)).unwrap_or(def),
+        Some(Value::String(s)) => s.parse::<i64>().unwrap_or(def),
+        _ => def,
+    }
+}
+fn val_bool(v: Option<&Value>, key: &str, def: bool) -> bool {
+    match v.and_then(|v| v.get(key)) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+        Some(Value::String(s)) => matches!(s.as_str(), "true" | "1" | "yes" | "on"),
+        _ => def,
+    }
+}
+fn val_str<'a>(v: Option<&'a Value>, key: &str, def: &'a str) -> &'a str {
+    v.and_then(|v| v.get(key)).and_then(|x| x.as_str()).unwrap_or(def)
+}
+
+fn join_icon(icon: &str, prefix: &str, num: &str, suffix: &str) -> String {
+    let mut s = String::new();
+    if !icon.is_empty() {
+        s.push_str(icon);
+        s.push(' ');
+    }
+    s.push_str(prefix);
+    s.push_str(num);
+    s.push_str(suffix);
+    s
+}
+
+fn format_number(value: f32, decimals: usize, pad_zero: bool) -> String {
+    let mut num = format!("{:.*}", decimals, value);
+    if pad_zero {
+        let integer_len = num.split('.').next().unwrap_or("").len();
+        if integer_len == 1 {
+            num.insert(0, '0');
+        }
+    }
+    num
+}
+
+fn format_local(fmt: &str) -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as libc::time_t)
+        .unwrap_or(0);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::localtime_r(&secs, &mut tm);
+    }
+    let Ok(cfmt) = CString::new(fmt) else {
+        return String::new();
+    };
+    let mut buf = [0u8; 256];
+    let n = unsafe {
+        libc::strftime(
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len(),
+            cfmt.as_ptr(),
+            &tm,
+        )
+    };
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+fn default_delta(kind: &str) -> f32 {
+    match kind {
+        "cpu" => 22.0,
+        "memory" => 6.0,
+        _ => 10.0,
+    }
+}
+fn default_high(kind: &str) -> f32 {
+    match kind {
+        "cpu" => 78.0,
+        "memory" => 88.0,
+        _ => 90.0,
+    }
+}
+fn default_cooldown(kind: &str) -> i64 {
+    match kind {
+        "cpu" => 4500,
+        "memory" => 7000,
+        "temperature" => 60000,
+        "battery" => 2500,
+        "network" => 2000,
+        "volume" => 450,
+        _ => 3000,
+    }
+}

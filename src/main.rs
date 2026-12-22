@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+mod bar;
 mod config;
 mod icons;
 mod json_util;
@@ -291,6 +292,14 @@ struct Daemon {
     config_check_at: i64,
     inputs: Vec<InputDev>,
     control: Option<UnixListener>,
+    bar_content: bar::BarContent,
+    bar_content_cfg: serde_json::Value,
+    bar_items_path: PathBuf,
+    last_bar_items_json: Option<String>,
+    bar_seq: i64,
+    bar_dirty: bool,
+    bar_tick_at: i64,
+    last_system: Option<system::SystemSnapshot>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -416,6 +425,17 @@ impl Daemon {
                     Err(e) => log(&format!("control: focus window failed: {e}")),
                 }
             }
+            "trigger_alert" => {
+                let widget = crate::json_util::j_str(&v, "widget")
+                    .or_else(|| crate::json_util::j_str(&v, "name"))
+                    .unwrap_or("")
+                    .to_string();
+                if self.bar_content.trigger(&self.bar_content_cfg, &widget) {
+                    log(&format!("control: trigger alert widget={widget}"));
+                    self.bar_dirty = true;
+                    self.write_bar_items();
+                }
+            }
             "activate_workspace" => {
                 let id = crate::json_util::j_i64(&v, "id", 0);
                 let name = crate::json_util::j_str(&v, "name").unwrap_or("").to_string();
@@ -492,6 +512,7 @@ impl Daemon {
                 self.snapshot = snap;
                 self.snapshot_valid = true;
                 self.ensure_icons();
+                self.bar_dirty = true;
             }
             Err(e) => log(&format!("fetch failed: {e}")),
         }
@@ -580,8 +601,14 @@ impl Daemon {
         }
         self.last_config_stat = st;
         let cfg: BackendConfig = load_config(&self.config_path);
+        let new_bc = cfg.bar_content.clone();
+        let bc_changed = new_bc != self.bar_content_cfg;
         let changed = self.icon_resolver.configure(cfg);
-        if verbose() || changed {
+        if bc_changed {
+            self.bar_content_cfg = new_bc;
+            self.bar_dirty = true;
+        }
+        if verbose() || changed || bc_changed {
             log(&format!(
                 "backend config: icon_px={} theme={} changed={}",
                 self.icon_resolver.config().icon_px,
@@ -593,28 +620,70 @@ impl Daemon {
                 changed
             ));
         }
-        if changed {
+        if changed || bc_changed {
             self.ensure_icons();
             self.write_icons_if_changed();
             self.write_state(false);
+            if bc_changed {
+                self.write_bar_items();
+            }
         }
     }
 
     fn write_system(&mut self) {
-        if let Some(set) = &self.interests {
+        let bar_metrics = if crate::json_util::j_bool(&self.bar_content_cfg, "enabled", true) {
+            bar::BarContent::needed_metrics(&self.bar_content_cfg)
+        } else {
+            std::collections::HashSet::new()
+        };
+        let merged: Option<HashSet<String>> = match &self.interests {
+            None => None,
+            Some(front) => Some(front.union(&bar_metrics).cloned().collect()),
+        };
+        if let Some(set) = &merged {
             if set.is_empty() {
                 return;
             }
         }
-        let snap = self
-            .system_sampler
-            .sample(now_ms(), self.interests.as_ref());
+        let snap = self.system_sampler.sample(now_ms(), merged.as_ref());
+        self.last_system = Some(snap.clone());
+        self.bar_dirty = true;
         let Ok(text) = serde_json::to_string(&snap) else {
             return;
         };
         if let Err(e) = write_atomic(&self.system_path, &text) {
             log(&format!("write system.json failed: {e}"));
         }
+    }
+
+    fn write_bar_items(&mut self) {
+        let Some(sys) = self.last_system.clone() else {
+            return;
+        };
+        let items = self
+            .bar_content
+            .collect(&self.bar_content_cfg, &sys, &self.snapshot, now_ms());
+        let Ok(items_key) = serde_json::to_string(&items) else {
+            return;
+        };
+        if self.last_bar_items_json.as_deref() == Some(items_key.as_str()) {
+            return;
+        }
+        self.bar_seq += 1;
+        let value = serde_json::json!({
+            "version": 1,
+            "seq": self.bar_seq,
+            "updated_ms": now_ms(),
+            "items": items,
+        });
+        let Ok(text) = serde_json::to_string(&value) else {
+            return;
+        };
+        if let Err(e) = write_atomic(&self.bar_items_path, &text) {
+            log(&format!("write bar-items.json failed: {e}"));
+            return;
+        }
+        self.last_bar_items_json = Some(items_key);
     }
 
     fn run(&mut self) {
@@ -629,9 +698,20 @@ impl Daemon {
         self.fetch_and_apply();
         self.write_state(false);
         self.write_system();
+        self.write_bar_items();
+        self.bar_dirty = false;
+        self.bar_tick_at = now_ms() + 1000;
 
         loop {
             let now = now_ms();
+            if now >= self.bar_tick_at {
+                self.bar_dirty = true;
+                self.bar_tick_at = now + 1000;
+            }
+            if self.bar_dirty {
+                self.write_bar_items();
+                self.bar_dirty = false;
+            }
             if now >= self.system_check_at {
                 self.write_system();
                 let interval = self.icon_resolver.config().system_poll_ms as i64;
@@ -692,7 +772,8 @@ impl Daemon {
                 .rescan_at
                 .min(self.icon_retry_at)
                 .min(self.config_check_at)
-                .min(self.system_check_at);
+                .min(self.system_check_at)
+                .min(self.bar_tick_at);
             if self.meta_held {
                 if let Some(t) = self.refresh_at {
                     next = next.min(t);
@@ -811,6 +892,7 @@ fn main() {
     let state_path = runtime.join("state.json");
     let icons_path = runtime.join("icons.json");
     let system_path = runtime.join("system.json");
+    let bar_items_path = runtime.join("bar-items.json");
     let cfg_path = config_path();
     let cfg = load_config(&cfg_path);
     let icon_resolver = IconResolver::new(&runtime, cfg);
@@ -842,6 +924,14 @@ fn main() {
         config_check_at: 0,
         inputs: Vec::new(),
         control,
+        bar_content: bar::BarContent::new(),
+        bar_content_cfg: serde_json::Value::Null,
+        bar_items_path,
+        last_bar_items_json: None,
+        bar_seq: 0,
+        bar_dirty: false,
+        bar_tick_at: 0,
+        last_system: None,
     };
     log(&format!(
         "provider={} runtime={} config={}",
