@@ -88,7 +88,7 @@ cargo test
 | `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | 图标主题回退搜索顺序 |
 | `scratchpad_name` | `scratch` | 暂存区窗口作为工作区条目输出时使用的工作区名称（最长 64 字符）；没有暂存窗口时不生成该工作区 |
 | `system_poll_ms` | `2000` | 系统指标采样和写入 `system.json` 的间隔（毫秒，限制 500–60000） |
-| `workspace_slots` | `[]` | 静态工作区槽位列表（字符串或数字），例如 `["1","2","3","4","5","6","7","8"]`。合成器没有返回的空槽位会作为空工作区补全，并按列表顺序显示；适用于 sway 等会销毁空工作区的 WM |
+| `workspace_slots` | `[]` | 静态工作区槽位列表（字符串或数字），例如 `["1","2","3","4","5","6","7","8"]`。仅对静态工作区 provider（sway/scroll）生效；动态 provider（niri、Hyprland、mango）直接使用合成器返回的工作区，不再合成空槽位 |
 | `workspace_count` | `0` | `workspace_slots` 为空时的简写：生成 `1..N` 个工作区槽位（0 表示关闭，最多 64） |
 
 修改 `icon_px`、`icon_theme` 或 `fallback_themes` 后会清理旧缓存、重新渲染 PNG 并更新 `icons.json`；修改 `scratchpad_name` 会直接重写 `state.json`。前端都会自动重新加载。
@@ -106,6 +106,8 @@ cargo test
 - `icons.json` — `app_id -> PNG 绝对路径` 映射及图标元数据
 - `icons/icon-<hash>.png` — 预渲染 RGBA 图标（哈希包含 `app_id|icon_path|icon_px`，主题/尺寸变化不会与旧缓存冲突）
 - `system.json` — 系统指标：电池百分比、温度（°C）、CPU 百分比、内存百分比、网络状态/流量、音量
+- `tray.json` / `tray/icon-*.png` — StatusNotifierItem 托盘 item 与 PNG 图标（后台线程运行 SNI watcher/host）
+- `tray.json` + `tray/icon-*.png` — StatusNotifierItem 托盘 item 与渲染后的图标，供前端 tray widget 使用
 - `bar-items.json` — 后端生成的完整顶栏 item（`id`、`text`、字体、颜色、槽位、island/order、`beat`），前端只读取渲染；显示项布局与提醒阈值在后端 `backend.json` 的 `bar_content` 中配置
 - `control.sock` — 前端动作通道：接收 `activate_workspace` / `focus_window` / `refresh` / `set_interests` / `trigger_alert` 请求
 

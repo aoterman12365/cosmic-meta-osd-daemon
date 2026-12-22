@@ -88,7 +88,7 @@ See [`examples/backend.json`](examples/backend.json).
 | `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | Fallback icon theme search order |
 | `scratchpad_name` | `scratch` | Workspace name used when emitting scratchpad windows as a workspace entry (max 64 chars); no workspace is emitted when scratchpad is empty |
 | `system_poll_ms` | `2000` | System metrics sampling / `system.json` write interval in milliseconds (clamped 500–60000) |
-| `workspace_slots` | `[]` | Static workspace slot list (strings or numbers), e.g. `["1","2","3","4","5","6","7","8"]`. Slots missing from the compositor are synthesized as empty workspaces in list order; useful for WMs like sway that remove inactive empty workspaces |
+| `workspace_slots` | `[]` | Static workspace slot list (strings or numbers), e.g. `["1","2","3","4","5","6","7","8"]`. Only applied for static-workspace providers (sway/scroll); dynamic providers (niri, Hyprland, mango) use their reported workspaces as-is without synthesized empty slots |
 | `workspace_count` | `0` | Shorthand when `workspace_slots` is empty: generate slots `1..N` (0 disables, max 64) |
 
 Changing `icon_px`, `icon_theme` or `fallback_themes` clears old cache files, re-renders PNGs and updates `icons.json`; changing `scratchpad_name` rewrites `state.json` immediately. The frontend reloads either automatically.
@@ -106,6 +106,8 @@ Files:
 - `icons.json` — `app_id -> absolute PNG path` map plus icon metadata
 - `icons/icon-<hash>.png` — pre-rendered RGBA icons (hash includes `app_id|icon_path|icon_px` so theme/size changes never collide with stale cache)
 - `system.json` — system metrics: battery percent, temperature (°C), CPU percent, memory percent, network status/rate, volume
+- `tray.json` / `tray/icon-*.png` — StatusNotifierItem tray items and PNG icons (SNI watcher/host runs in a background thread)
+- `tray.json` + `tray/icon-*.png` — StatusNotifierItem tray items and rendered icons for the frontend tray widget
 - `bar-items.json` — complete generated bar items (`id`, `text`, font, color, slots, island/order, `beat`) owned by the backend; the frontend only reads and renders it. Content layout and alert thresholds live under `bar_content` in `backend.json`
 - `control.sock` — frontend action channel: accepts `activate_workspace` / `focus_window` / `refresh` / `set_interests` / `trigger_alert` requests
 
