@@ -185,7 +185,7 @@ In `workspaces[]`, `index` is a provider-independent 1-based workspace ordinal, 
   "battery": { "available": true, "percent": 78.0, "status": "Discharging" },
   "temperature": { "available": true, "celsius": 47.0 },
   "cpu": { "available": true, "percent": 12.5 },
-  "memory": { "available": true, "percent": 46.2 },
+  "memory": { "available": true, "percent": 46.2, "used_gb": 7.4, "total_gb": 16.0 },
   "network": {
     "available": true,
     "connected": true,

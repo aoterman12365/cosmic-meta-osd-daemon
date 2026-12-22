@@ -27,6 +27,8 @@ pub struct CpuInfo {
 pub struct MemoryInfo {
     pub available: bool,
     pub percent: f32,
+    pub used_gb: f32,
+    pub total_gb: f32,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -319,6 +321,8 @@ fn read_memory() -> MemoryInfo {
     MemoryInfo {
         available: true,
         percent: (used as f32 / total as f32 * 100.0).clamp(0.0, 100.0),
+        used_gb: used as f32 / (1024.0 * 1024.0),
+        total_gb: total as f32 / (1024.0 * 1024.0),
     }
 }
 
