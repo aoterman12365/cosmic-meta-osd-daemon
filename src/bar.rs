@@ -393,10 +393,14 @@ impl BarContent {
             .unwrap_or(false);
         let beat = *self.beats.get(name).unwrap_or(&0);
         let is_danger = *self.danger.get(name).unwrap_or(&false);
+        let configured_color = wcfg
+            .and_then(|v| v.get("color"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         let color = if is_danger {
             Some(danger_color.to_string())
         } else {
-            None
+            configured_color
         };
         let (text, color_out, align_out) = match name {
             "notifications" => {
@@ -886,6 +890,23 @@ mod tests {
         assert_eq!(format_numeric("cpu", 100.0, 100.0, Some(&g), 0, true), "\u{28ff}");
         let d = json!({"display": "dot_gauge", "gauge_dots": 4});
         assert_eq!(format_numeric("battery", 50.0, 50.0, Some(&d), 0, true), "●●○○");
+    }
+
+    #[test]
+    fn widget_color_override_applies_to_item() {
+        let cfg = json!({
+            "enabled": true,
+            "items": { "left": ["cpu"], "center": [], "right": [] },
+            "widgets": {
+                "cpu": { "icon": "C", "color": "rgba(255,255,255,0.88)" }
+            }
+        });
+        let mut bc = BarContent::new();
+        let mut sys = base_sys(5_000);
+        sys.cpu = CpuInfo { available: true, percent: 22.0 };
+        let items = bc.collect(&cfg, &sys, &Snapshot::default(), 5_000);
+        let it = items.iter().find(|i| i.id == "cpu").unwrap();
+        assert_eq!(it.color.as_deref(), Some("rgba(255,255,255,0.88)"));
     }
 
     #[test]
