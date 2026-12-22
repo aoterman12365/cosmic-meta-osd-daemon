@@ -1,5 +1,5 @@
 {
-  description = "Workspace/icon/scratchpad state daemon for cosmic-meta-osd with built-in Rust providers";
+  description = "Workspace/icon/scratchpad state daemon for meta-shell with built-in Rust providers";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -21,7 +21,7 @@
         in
         {
           default = pkg;
-          cosmic-meta-osd-daemon = pkg;
+          meta-shell-daemon = pkg;
         }
       );
 
@@ -33,7 +33,7 @@
         {
           default = {
             type = "app";
-            program = "${pkg}/bin/cosmic-meta-osd-daemon";
+            program = "${pkg}/bin/meta-shell-daemon";
           };
         }
       );

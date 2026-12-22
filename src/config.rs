@@ -49,20 +49,20 @@ struct RawConfig {
 }
 
 pub fn config_path() -> PathBuf {
-    if let Ok(p) = std::env::var("COSMIC_META_OSD_BACKEND_CONFIG") {
+    if let Ok(p) = std::env::var("META_SHELL_BACKEND_CONFIG") {
         if !p.is_empty() {
             return PathBuf::from(p);
         }
     }
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("cosmic-meta-osd/backend.json");
+            return PathBuf::from(xdg).join("meta-shell/backend.json");
         }
     }
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".config/cosmic-meta-osd/backend.json");
+        return PathBuf::from(home).join(".config/meta-shell/backend.json");
     }
-    PathBuf::from("/tmp/cosmic-meta-osd/backend.json")
+    PathBuf::from("/tmp/meta-shell/backend.json")
 }
 
 pub fn load_config(path: &PathBuf) -> BackendConfig {

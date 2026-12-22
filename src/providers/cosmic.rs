@@ -258,7 +258,7 @@ fn publish(state: &mut CosmicWayland, shared: &Arc<(Mutex<Shared>, Condvar)>, wa
 }
 
 fn memfd_file() -> std::io::Result<std::fs::File> {
-    let name = CString::new("cosmic-meta-osd-snap").unwrap();
+    let name = CString::new("meta-shell-snap").unwrap();
     let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());

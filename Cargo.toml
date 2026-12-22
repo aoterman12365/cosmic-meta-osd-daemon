@@ -1,9 +1,9 @@
 [package]
-name = "cosmic-meta-osd-daemon"
+name = "meta-shell-daemon"
 version = "0.4.0"
 edition = "2021"
 license = "MIT"
-description = "Workspace/icon/scratchpad state daemon for cosmic-meta-osd"
+description = "Workspace/icon/scratchpad state daemon for meta-shell"
 
 [dependencies]
 libc = "0.2"

@@ -107,24 +107,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "cosmic-meta-osd-daemon"
-version = "0.4.0"
-dependencies = [
- "image",
- "libc",
- "resvg",
- "serde",
- "serde_json",
- "system-tray",
- "tiny-skia",
- "tokio",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "wayland-scanner",
-]
-
-[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -455,6 +437,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "meta-shell-daemon"
+version = "0.4.0"
+dependencies = [
+ "image",
+ "libc",
+ "resvg",
+ "serde",
+ "serde_json",
+ "system-tray",
+ "tiny-skia",
+ "tokio",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-scanner",
 ]
 
 [[package]]

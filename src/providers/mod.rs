@@ -88,7 +88,7 @@ pub fn desktop_lower() -> String {
 pub fn select_provider(forced: Option<&str>) -> Option<Box<dyn Provider>> {
     let name = if let Some(f) = forced {
         f.to_string()
-    } else if let Ok(f) = std::env::var("COSMIC_META_OSD_PROVIDER") {
+    } else if let Ok(f) = std::env::var("META_SHELL_PROVIDER") {
         if !f.is_empty() { f } else { auto_name() }
     } else {
         auto_name()

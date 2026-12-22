@@ -1,6 +1,6 @@
-# cosmic-meta-osd-daemon
+# meta-shell-daemon
 
-**为 cosmic-meta-osd 提供跨合成器状态、图标与系统指标的后端引擎。**
+**为 meta-shell 提供跨合成器状态、图标与系统指标的后端引擎。**
 
 中文 | [English](README.md)
 
@@ -10,12 +10,12 @@
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="cosmic-meta-osd-daemon 驱动的前端效果" width="880" />
+  <img src="docs/screenshot.png" alt="meta-shell-daemon 驱动的前端效果" width="880" />
 </p>
 
 > 单个内置全部 provider 的 Rust 二进制，零 `.so` 插件；提供原子写入的 `state.json` / `icons.json` / `system.json` 运行时协议。
 
-[`cosmic-meta-osd`](https://github.com/aoterman12365/cosmic-meta-osd) 的后端守护进程，用 Rust 编写。负责采集合成器工作区 / 窗口 / 暂存区状态、监听 evdev Meta 键、解析应用图标、采样系统指标，并在 `$XDG_RUNTIME_DIR/cosmic-meta-osd/` 下发布只读运行时协议文件。
+[`meta-shell`](https://github.com/aoterman12365/meta-shell) 的后端守护进程，用 Rust 编写。负责采集合成器工作区 / 窗口 / 暂存区状态、监听 evdev Meta 键、解析应用图标、采样系统指标，并在 `$XDG_RUNTIME_DIR/meta-shell/` 下发布只读运行时协议文件。
 
 前端只读取生成的输出文件；其他面板、applet 或脚本也可以复用同一套状态文件。
 
@@ -54,17 +54,17 @@
 
 ```bash
 # 构建
-nix build github:aoterman12365/cosmic-meta-osd-daemon
+nix build github:aoterman12365/meta-shell-daemon
 
 # 直接从 flake 运行
-nix run github:aoterman12365/cosmic-meta-osd-daemon
+nix run github:aoterman12365/meta-shell-daemon
 
 # 或作为 flake input
-inputs.cosmic-meta-osd-daemon.url = "github:aoterman12365/cosmic-meta-osd-daemon";
-# inputs.cosmic-meta-osd-daemon.packages.${pkgs.system}.default
+inputs.meta-shell-daemon.url = "github:aoterman12365/meta-shell-daemon";
+# inputs.meta-shell-daemon.packages.${pkgs.system}.default
 ```
 
-该包只安装 `bin/cosmic-meta-osd-daemon`（provider 已静态内置）。
+该包只安装 `bin/meta-shell-daemon`（provider 已静态内置）。
 
 开发：
 
@@ -76,8 +76,8 @@ cargo test
 
 ## ⚙️ 配置
 
-配置路径：`~/.config/cosmic-meta-osd/backend.json`  
-可用 `COSMIC_META_OSD_BACKEND_CONFIG=/path/to/backend.json` 覆盖。
+配置路径：`~/.config/meta-shell/backend.json`  
+可用 `META_SHELL_BACKEND_CONFIG=/path/to/backend.json` 覆盖。
 
 示例见 [`examples/backend.json`](examples/backend.json)。
 
@@ -95,8 +95,8 @@ cargo test
 
 ## 📡 运行时输出
 
-默认 runtime 目录：`$XDG_RUNTIME_DIR/cosmic-meta-osd`  
-测试时可用 `COSMIC_META_OSD_RUNTIME_DIR=/tmp/...` 覆盖。
+默认 runtime 目录：`$XDG_RUNTIME_DIR/meta-shell`  
+测试时可用 `META_SHELL_RUNTIME_DIR=/tmp/...` 覆盖。
 
 目录权限 `0700`，JSON/PNG 文件权限 `0600`。
 
@@ -174,7 +174,7 @@ cargo test
   "icon_px": 64,
   "theme": "Papirus-Dark",
   "icons": {
-    "foot": "/run/user/1000/cosmic-meta-osd/icons/icon-1234abcd.png"
+    "foot": "/run/user/1000/meta-shell/icons/icon-1234abcd.png"
   }
 }
 ```
@@ -231,29 +231,29 @@ provider 实现：
 
 ## 🛠 systemd 用户服务
 
-示例见 [`examples/cosmic-meta-osd-daemon.service`](examples/cosmic-meta-osd-daemon.service)。建议在 `graphical-session.target` 上启动，并设置 `ConditionEnvironment=WAYLAND_DISPLAY`。
+示例见 [`examples/meta-shell-daemon.service`](examples/meta-shell-daemon.service)。建议在 `graphical-session.target` 上启动，并设置 `ConditionEnvironment=WAYLAND_DISPLAY`。
 
-前端 `cosmic-meta-osd` 是独立仓库：
-https://github.com/aoterman12365/cosmic-meta-osd
+前端 `meta-shell` 是独立仓库：
+https://github.com/aoterman12365/meta-shell
 
 ## 🔍 调试
 
 ```bash
 # 输出当前合成器的规范化工作区/窗口状态（暂存区工作区也包含在 workspaces 中）
-cosmic-meta-osd-daemon --dump
+meta-shell-daemon --dump
 
 # 输出一次当前系统指标快照
-cosmic-meta-osd-daemon --dump-system
+meta-shell-daemon --dump-system
 
 # 强制指定 provider
-cosmic-meta-osd-daemon --provider niri --dump
-cosmic-meta-osd-daemon --provider cosmic --dump
+meta-shell-daemon --provider niri --dump
+meta-shell-daemon --provider cosmic --dump
 
 # 详细日志
-cosmic-meta-osd-daemon -v
+meta-shell-daemon -v
 ```
 
-运行时也可以用 `COSMIC_META_OSD_PROVIDER` 强制指定 provider。
+运行时也可以用 `META_SHELL_PROVIDER` 强制指定 provider。
 
 ## 📄 许可证
 

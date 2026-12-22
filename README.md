@@ -1,6 +1,6 @@
-# cosmic-meta-osd-daemon
+# meta-shell-daemon
 
-**The cross-compositor state, icon and system-metrics engine behind cosmic-meta-osd.**
+**The cross-compositor state, icon and system-metrics engine behind meta-shell.**
 
 [中文](README.zh-CN.md) | English
 
@@ -10,12 +10,12 @@
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Frontend UI powered by cosmic-meta-osd-daemon" width="880" />
+  <img src="docs/screenshot.png" alt="Frontend UI powered by meta-shell-daemon" width="880" />
 </p>
 
 > One Rust binary with every provider built in, zero `.so` plugins, and an atomic `state.json` / `icons.json` / `system.json` runtime protocol.
 
-Rust backend daemon for [`cosmic-meta-osd`](https://github.com/aoterman12365/cosmic-meta-osd). It gathers compositor workspace/window/scratchpad state, listens for the evdev Meta key, resolves application icons, samples system metrics, and publishes read-only runtime protocol files under `$XDG_RUNTIME_DIR/cosmic-meta-osd/`.
+Rust backend daemon for [`meta-shell`](https://github.com/aoterman12365/meta-shell). It gathers compositor workspace/window/scratchpad state, listens for the evdev Meta key, resolves application icons, samples system metrics, and publishes read-only runtime protocol files under `$XDG_RUNTIME_DIR/meta-shell/`.
 
 The frontend only reads the generated files; other panels, applets or scripts can reuse the same state files.
 
@@ -54,17 +54,17 @@ The frontend only reads the generated files; other panels, applets or scripts ca
 
 ```bash
 # build
-nix build github:aoterman12365/cosmic-meta-osd-daemon
+nix build github:aoterman12365/meta-shell-daemon
 
 # run directly from the flake
-nix run github:aoterman12365/cosmic-meta-osd-daemon
+nix run github:aoterman12365/meta-shell-daemon
 
 # or use it as a flake input
-inputs.cosmic-meta-osd-daemon.url = "github:aoterman12365/cosmic-meta-osd-daemon";
-# inputs.cosmic-meta-osd-daemon.packages.${pkgs.system}.default
+inputs.meta-shell-daemon.url = "github:aoterman12365/meta-shell-daemon";
+# inputs.meta-shell-daemon.packages.${pkgs.system}.default
 ```
 
-The package installs only `bin/cosmic-meta-osd-daemon` (providers are compiled in).
+The package installs only `bin/meta-shell-daemon` (providers are compiled in).
 
 Development:
 
@@ -76,8 +76,8 @@ cargo test
 
 ## ⚙️ Configuration
 
-Config path: `~/.config/cosmic-meta-osd/backend.json`  
-Override with `COSMIC_META_OSD_BACKEND_CONFIG=/path/to/backend.json`.
+Config path: `~/.config/meta-shell/backend.json`  
+Override with `META_SHELL_BACKEND_CONFIG=/path/to/backend.json`.
 
 See [`examples/backend.json`](examples/backend.json).
 
@@ -95,8 +95,8 @@ Changing `icon_px`, `icon_theme` or `fallback_themes` clears old cache files, re
 
 ## 📡 Runtime Output
 
-Default runtime directory: `$XDG_RUNTIME_DIR/cosmic-meta-osd`  
-Override for testing with `COSMIC_META_OSD_RUNTIME_DIR=/tmp/...`.
+Default runtime directory: `$XDG_RUNTIME_DIR/meta-shell`  
+Override for testing with `META_SHELL_RUNTIME_DIR=/tmp/...`.
 
 Directory permissions `0700`, JSON/PNG files `0600`.
 
@@ -174,7 +174,7 @@ In `workspaces[]`, `index` is a provider-independent 1-based workspace ordinal, 
   "icon_px": 64,
   "theme": "Papirus-Dark",
   "icons": {
-    "foot": "/run/user/1000/cosmic-meta-osd/icons/icon-1234abcd.png"
+    "foot": "/run/user/1000/meta-shell/icons/icon-1234abcd.png"
   }
 }
 ```
@@ -231,29 +231,29 @@ The frontend contains no compositor-specific code.
 
 ## 🛠 systemd User Service
 
-See [`examples/cosmic-meta-osd-daemon.service`](examples/cosmic-meta-osd-daemon.service). Start it on `graphical-session.target` with `ConditionEnvironment=WAYLAND_DISPLAY`.
+See [`examples/meta-shell-daemon.service`](examples/meta-shell-daemon.service). Start it on `graphical-session.target` with `ConditionEnvironment=WAYLAND_DISPLAY`.
 
-The frontend `cosmic-meta-osd` is a separate repository:
-https://github.com/aoterman12365/cosmic-meta-osd
+The frontend `meta-shell` is a separate repository:
+https://github.com/aoterman12365/meta-shell
 
 ## 🔍 Debugging
 
 ```bash
 # dump normalized workspace/window state (the scratchpad workspace is included in workspaces)
-cosmic-meta-osd-daemon --dump
+meta-shell-daemon --dump
 
 # dump one system-metrics snapshot
-cosmic-meta-osd-daemon --dump-system
+meta-shell-daemon --dump-system
 
 # force a provider
-cosmic-meta-osd-daemon --provider niri --dump
-cosmic-meta-osd-daemon --provider cosmic --dump
+meta-shell-daemon --provider niri --dump
+meta-shell-daemon --provider cosmic --dump
 
 # verbose logs
-cosmic-meta-osd-daemon -v
+meta-shell-daemon -v
 ```
 
-At runtime `COSMIC_META_OSD_PROVIDER` can also force a provider.
+At runtime `META_SHELL_PROVIDER` can also force a provider.
 
 ## 📄 License
 

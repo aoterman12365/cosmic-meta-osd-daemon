@@ -33,7 +33,7 @@ fn verbose() -> bool {
 
 pub(crate) fn log(msg: &str) {
     if verbose() {
-        eprintln!("cosmic-meta-osd-daemon: {msg}");
+        eprintln!("meta-shell-daemon: {msg}");
     }
 }
 
@@ -50,17 +50,17 @@ fn now_ms_u64() -> u64 {
 }
 
 fn runtime_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("COSMIC_META_OSD_RUNTIME_DIR") {
+    if let Ok(p) = std::env::var("META_SHELL_RUNTIME_DIR") {
         if !p.is_empty() {
             return PathBuf::from(p);
         }
     }
     if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
         if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("cosmic-meta-osd");
+            return PathBuf::from(xdg).join("meta-shell");
         }
     }
-    PathBuf::from(format!("/tmp/cosmic-meta-osd-{}", unsafe { libc::getuid() }))
+    PathBuf::from(format!("/tmp/meta-shell-{}", unsafe { libc::getuid() }))
 }
 
 fn set_mode(path: &Path, mode: u32) {
@@ -354,14 +354,14 @@ fn setup_control(runtime: &Path, verbose: bool) -> Option<UnixListener> {
             let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
             if let Err(e) = listener.set_nonblocking(true) {
                 if verbose {
-                    eprintln!("cosmic-meta-osd-daemon: control nonblocking failed: {e}");
+                    eprintln!("meta-shell-daemon: control nonblocking failed: {e}");
                 }
             }
             Some(listener)
         }
         Err(e) => {
             if verbose {
-                eprintln!("cosmic-meta-osd-daemon: control socket failed: {e}");
+                eprintln!("meta-shell-daemon: control socket failed: {e}");
             }
             None
         }
@@ -885,7 +885,7 @@ fn main() {
             "-v" | "--verbose" => i += 1,
             _ => {
                 eprintln!(
-                    "usage: cosmic-meta-osd-daemon [--provider NAME] [--dump] [--dump-system] [-v]"
+                    "usage: meta-shell-daemon [--provider NAME] [--dump] [--dump-system] [-v]"
                 );
                 std::process::exit(2);
             }
@@ -899,7 +899,7 @@ fn main() {
     }
     let Some(mut provider) = select_provider(forced.as_deref()) else {
         if verbose() {
-            eprintln!("cosmic-meta-osd-daemon: no supported compositor provider found");
+            eprintln!("meta-shell-daemon: no supported compositor provider found");
         }
         if dump {
             std::process::exit(1);
