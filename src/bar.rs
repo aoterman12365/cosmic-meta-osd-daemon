@@ -54,6 +54,7 @@ pub struct BarContent {
     danger: HashMap<String, bool>,
     beats: HashMap<String, u64>,
     last_system_updated_ms: i64,
+    notifications_count: u32,
 }
 
 impl BarContent {
@@ -63,6 +64,7 @@ impl BarContent {
             danger: HashMap::new(),
             beats: HashMap::new(),
             last_system_updated_ms: i64::MIN,
+            notifications_count: 0,
         }
     }
 
@@ -84,6 +86,34 @@ impl BarContent {
         out
     }
 
+    pub fn needs_notifications(cfg: &Value) -> bool {
+        if !val_bool(Some(cfg), "enabled", true) {
+            return false;
+        }
+        let items = cfg.get("items");
+        for island in ["left", "center", "right"] {
+            if let Some(arr) = items.and_then(|i| i.get(island)).and_then(|v| v.as_array()) {
+                for v in arr {
+                    if let Some(name) = v.as_str() {
+                        let base = name.split(':').next().unwrap_or(name);
+                        if base == "notifications" {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn set_notifications_count(&mut self, count: u32) -> bool {
+        if self.notifications_count == count {
+            return false;
+        }
+        self.notifications_count = count;
+        true
+    }
+
     pub fn trigger(&mut self, cfg: &Value, name: &str) -> bool {
         let lower = name.trim().to_ascii_lowercase();
         let name: &str = match lower.as_str() {
@@ -94,7 +124,17 @@ impl BarContent {
             "vol" => "volume",
             other => other,
         };
-        let known = ["cpu", "memory", "temperature", "battery", "network", "volume", "clock", "bar-workspaces"];
+        let known = [
+            "cpu",
+            "memory",
+            "temperature",
+            "battery",
+            "network",
+            "volume",
+            "clock",
+            "bar-workspaces",
+            "notifications",
+        ];
         if !known.contains(&name) {
             return false;
         }
@@ -340,6 +380,7 @@ impl BarContent {
             "network" => 2,
             "clock" => 5,
             "bar-workspaces" => 2,
+            "notifications" => 6,
             _ => 0,
         };
         let slots = val_i64(wcfg, "slots", slots_default as i64).clamp(0, 64) as u32;
@@ -358,6 +399,29 @@ impl BarContent {
             None
         };
         let (text, color_out, align_out) = match name {
+            "notifications" => {
+                let glyph = val_str(wcfg, "glyph", "\u{f0f3}").to_string();
+                let show_count = val_bool(wcfg, "show_count", true);
+                let hide_when_zero = val_bool(wcfg, "hide_when_zero", true);
+                let count = self.notifications_count;
+                if count == 0 && hide_when_zero {
+                    return None;
+                }
+                let text = if show_count {
+                    let num = format_number(count as f32, 0, val_bool(wcfg, "pad_zero", false));
+                    join_icon(&glyph, &prefix, &num, &suffix)
+                } else {
+                    glyph
+                };
+                let active_color = if count > 0 {
+                    wcfg.and_then(|v| v.get("active_color"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                } else {
+                    None
+                };
+                (text, active_color, align)
+            }
             "clock" => {
                 let fmt = val_str(wcfg, "format", "%H:%M").to_string();
                 (format_local(&fmt), None, "center".to_string())
@@ -700,6 +764,35 @@ mod tests {
         let bat = items.iter().find(|i| i.id == "battery").unwrap();
         assert_eq!(vol.text, "$ 07");
         assert_eq!(bat.text, "C 99");
+    }
+
+    #[test]
+    fn notifications_item_hides_at_zero_and_shows_count() {
+        let cfg = json!({
+            "enabled": true,
+            "items": { "left": [], "center": [], "right": ["notifications"] },
+            "widgets": {
+                "notifications": {
+                    "glyph": "N",
+                    "show_count": true,
+                    "hide_when_zero": true,
+                    "active_color": "#ffcc66"
+                }
+            }
+        });
+        let mut bc = BarContent::new();
+        let sys = base_sys(5_000);
+        let items = bc.collect(&cfg, &sys, &Snapshot::default(), 5_000);
+        assert!(items.iter().all(|i| i.id != "notifications"));
+        assert!(bc.set_notifications_count(3));
+        assert!(!bc.set_notifications_count(3));
+        let items = bc.collect(&cfg, &sys, &Snapshot::default(), 5_000);
+        let it = items.iter().find(|i| i.id == "notifications").unwrap();
+        assert_eq!(it.text, "N 3");
+        assert_eq!(it.color.as_deref(), Some("#ffcc66"));
+        assert!(!BarContent::needs_notifications(&cfg) == false);
+        let empty = json!({"enabled": true, "items": {"left": [], "center": [], "right": []}});
+        assert!(!BarContent::needs_notifications(&empty));
     }
 
     #[test]

@@ -202,6 +202,21 @@ fn drain_wake_fd(fd: RawFd) {
     }
 }
 
+fn mako_notification_count() -> u32 {
+    let Ok(out) = std::process::Command::new("makoctl")
+        .args(["list", "-j"])
+        .output()
+    else {
+        return 0;
+    };
+    if !out.status.success() {
+        return 0;
+    }
+    serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout)
+        .map(|v| v.len() as u32)
+        .unwrap_or(0)
+}
+
 fn workspace_slot_matches(ws: &WorkspaceInfo, slot: &str) -> bool {
     if ws.name == slot {
         return true;
@@ -308,6 +323,7 @@ struct Daemon {
     bar_seq: i64,
     bar_dirty: bool,
     bar_tick_at: i64,
+    notifications_check_at: i64,
     last_system: Option<system::SystemSnapshot>,
 }
 
@@ -665,6 +681,17 @@ impl Daemon {
         }
     }
 
+    fn poll_notifications(&mut self) {
+        let count = if bar::BarContent::needs_notifications(&self.bar_content_cfg) {
+            mako_notification_count()
+        } else {
+            0
+        };
+        if self.bar_content.set_notifications_count(count) {
+            self.bar_dirty = true;
+        }
+    }
+
     fn write_bar_items(&mut self) {
         let Some(sys) = self.last_system.clone() else {
             return;
@@ -707,15 +734,21 @@ impl Daemon {
         self.fetch_and_apply();
         self.write_state(false);
         self.write_system();
+        self.poll_notifications();
         self.write_bar_items();
         self.bar_dirty = false;
         self.bar_tick_at = now_ms() + 1000;
+        self.notifications_check_at = now_ms() + 1000;
 
         loop {
             let now = now_ms();
             if now >= self.bar_tick_at {
                 self.bar_dirty = true;
                 self.bar_tick_at = now + 1000;
+            }
+            if now >= self.notifications_check_at {
+                self.poll_notifications();
+                self.notifications_check_at = now + 1000;
             }
             if self.bar_dirty {
                 self.write_bar_items();
@@ -782,7 +815,8 @@ impl Daemon {
                 .min(self.icon_retry_at)
                 .min(self.config_check_at)
                 .min(self.system_check_at)
-                .min(self.bar_tick_at);
+                .min(self.bar_tick_at)
+                .min(self.notifications_check_at);
             if self.meta_held {
                 if let Some(t) = self.refresh_at {
                     next = next.min(t);
@@ -940,6 +974,7 @@ fn main() {
         bar_seq: 0,
         bar_dirty: false,
         bar_tick_at: 0,
+        notifications_check_at: 0,
         last_system: None,
     };
     log(&format!(
