@@ -87,6 +87,8 @@ See [`examples/backend.json`](examples/backend.json).
 | `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | Fallback icon theme search order |
 | `scratchpad_name` | `scratch` | Workspace name used when emitting scratchpad windows as a workspace entry (max 64 chars); no workspace is emitted when scratchpad is empty |
 | `system_poll_ms` | `2000` | System metrics sampling / `system.json` write interval in milliseconds (clamped 500–60000) |
+| `workspace_slots` | `[]` | Static workspace slot list (strings or numbers), e.g. `["1","2","3","4","5","6","7","8"]`. Slots missing from the compositor are synthesized as empty workspaces in list order; useful for WMs like sway that remove inactive empty workspaces |
+| `workspace_count` | `0` | Shorthand when `workspace_slots` is empty: generate slots `1..N` (0 disables, max 64) |
 
 Changing `icon_px`, `icon_theme` or `fallback_themes` clears old cache files, re-renders PNGs and updates `icons.json`; changing `scratchpad_name` rewrites `state.json` immediately. The frontend reloads either automatically.
 
@@ -157,7 +159,7 @@ Files:
 }
 ```
 
-In `workspaces[]`, `index` is a provider-independent 1-based workspace ordinal, `name` is the raw workspace name reported by the compositor (may be empty), and `id` is the provider-specific identifier used to activate the workspace. `updated_ms` uses `CLOCK_MONOTONIC` milliseconds. While `meta_held` is true the daemon refreshes `updated_ms` once per second as a heartbeat. Scratchpad windows are appended as a normal workspace entry in `workspaces` (only when non-empty); the frontend renders them with the exact same workspace pill code and has no special scratchpad handling.
+In `workspaces[]`, `index` is a provider-independent 1-based workspace ordinal, `name` is the raw workspace name reported by the compositor (may be empty), and `id` is the provider-specific identifier used to activate the workspace. With `workspace_slots` / `workspace_count`, missing static slots are synthesized as empty workspaces; clicking them sends `activate_workspace` so the provider creates/switches to the workspace. `updated_ms` uses `CLOCK_MONOTONIC` milliseconds. While `meta_held` is true the daemon refreshes `updated_ms` once per second as a heartbeat. Scratchpad windows are appended as a normal workspace entry in `workspaces` (only when non-empty); the frontend renders them with the exact same workspace pill code and has no special scratchpad handling.
 
 `icons.json`:
 

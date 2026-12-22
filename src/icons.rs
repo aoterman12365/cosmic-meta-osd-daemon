@@ -49,6 +49,8 @@ impl IconResolver {
             && self.config.fallback_themes == new_cfg.fallback_themes
             && self.config.scratchpad_name == new_cfg.scratchpad_name
             && self.config.system_poll_ms == new_cfg.system_poll_ms
+            && self.config.workspace_slots == new_cfg.workspace_slots
+            && self.config.workspace_count == new_cfg.workspace_count
         {
             return false;
         }

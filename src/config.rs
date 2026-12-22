@@ -9,6 +9,8 @@ pub struct BackendConfig {
     pub fallback_themes: Vec<String>,
     pub scratchpad_name: String,
     pub system_poll_ms: u64,
+    pub workspace_slots: Vec<String>,
+    pub workspace_count: u32,
 }
 
 impl Default for BackendConfig {
@@ -26,6 +28,8 @@ impl Default for BackendConfig {
             ],
             scratchpad_name: "scratch".into(),
             system_poll_ms: 2000,
+            workspace_slots: Vec::new(),
+            workspace_count: 0,
         }
     }
 }
@@ -37,6 +41,8 @@ struct RawConfig {
     fallback_themes: Option<Vec<String>>,
     scratchpad_name: Option<String>,
     system_poll_ms: Option<i64>,
+    workspace_slots: Option<Vec<serde_json::Value>>,
+    workspace_count: Option<i64>,
 }
 
 pub fn config_path() -> PathBuf {
@@ -85,5 +91,41 @@ pub fn load_config(path: &PathBuf) -> BackendConfig {
     if let Some(ms) = raw.system_poll_ms {
         cfg.system_poll_ms = ms.clamp(500, 60_000) as u64;
     }
+    if let Some(slots) = raw.workspace_slots {
+        let mut list = Vec::new();
+        for v in slots {
+            let s = match v {
+                serde_json::Value::String(s) => s.trim().to_string(),
+                serde_json::Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            };
+            if s.is_empty() {
+                continue;
+            }
+            let s: String = s.chars().take(64).collect();
+            if !list.contains(&s) {
+                list.push(s);
+            }
+            if list.len() >= 64 {
+                break;
+            }
+        }
+        cfg.workspace_slots = list;
+    }
+    if let Some(count) = raw.workspace_count {
+        cfg.workspace_count = count.clamp(0, 64) as u32;
+    }
     cfg
+}
+
+impl BackendConfig {
+    pub fn effective_workspace_slots(&self) -> Vec<String> {
+        if !self.workspace_slots.is_empty() {
+            return self.workspace_slots.clone();
+        }
+        if self.workspace_count > 0 {
+            return (1..=self.workspace_count).map(|i| i.to_string()).collect();
+        }
+        Vec::new()
+    }
 }

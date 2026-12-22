@@ -199,8 +199,50 @@ fn drain_wake_fd(fd: RawFd) {
     }
 }
 
+fn workspace_slot_matches(ws: &WorkspaceInfo, slot: &str) -> bool {
+    if ws.name == slot {
+        return true;
+    }
+    if ws.name.trim().is_empty() && ws.index.to_string() == slot {
+        return true;
+    }
+    false
+}
+
 fn materialized_workspaces(snapshot: &Snapshot, cfg: &BackendConfig) -> Vec<WorkspaceInfo> {
-    let mut out = snapshot.workspaces.clone();
+    let slots = cfg.effective_workspace_slots();
+    let mut out: Vec<WorkspaceInfo> = Vec::new();
+    if slots.is_empty() {
+        out = snapshot.workspaces.clone();
+    } else {
+        let mut remaining = snapshot.workspaces.clone();
+        for (i, slot) in slots.iter().enumerate() {
+            if let Some(pos) = remaining
+                .iter()
+                .position(|w| workspace_slot_matches(w, slot))
+            {
+                let mut ws = remaining.remove(pos);
+                ws.index = i as i64 + 1;
+                out.push(ws);
+            } else {
+                out.push(WorkspaceInfo {
+                    id: -1_000_000 - i as i64,
+                    index: i as i64 + 1,
+                    name: slot.clone(),
+                    active: false,
+                    urgent: false,
+                    hidden: false,
+                    windows: Vec::new(),
+                });
+            }
+        }
+        for mut ws in remaining {
+            if ws.index <= 0 {
+                ws.index = out.len() as i64 + 1;
+            }
+            out.push(ws);
+        }
+    }
     if !snapshot.scratchpad.is_empty() {
         let next_id = out.iter().map(|w| w.id).max().unwrap_or(0).saturating_add(1);
         let next_index = out.iter().map(|w| w.index).max().unwrap_or(0).saturating_add(1);

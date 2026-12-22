@@ -87,6 +87,8 @@ cargo test
 | `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | 图标主题回退搜索顺序 |
 | `scratchpad_name` | `scratch` | 暂存区窗口作为工作区条目输出时使用的工作区名称（最长 64 字符）；没有暂存窗口时不生成该工作区 |
 | `system_poll_ms` | `2000` | 系统指标采样和写入 `system.json` 的间隔（毫秒，限制 500–60000） |
+| `workspace_slots` | `[]` | 静态工作区槽位列表（字符串或数字），例如 `["1","2","3","4","5","6","7","8"]`。合成器没有返回的空槽位会作为空工作区补全，并按列表顺序显示；适用于 sway 等会销毁空工作区的 WM |
+| `workspace_count` | `0` | `workspace_slots` 为空时的简写：生成 `1..N` 个工作区槽位（0 表示关闭，最多 64） |
 
 修改 `icon_px`、`icon_theme` 或 `fallback_themes` 后会清理旧缓存、重新渲染 PNG 并更新 `icons.json`；修改 `scratchpad_name` 会直接重写 `state.json`。前端都会自动重新加载。
 
@@ -157,7 +159,7 @@ cargo test
 }
 ```
 
-`workspaces[]` 中 `index` 是与 provider 无关的 1-based 工作区序号，`name` 是合成器返回的原始工作区名称（可能为空），`id` 用于后端 provider 激活工作区。`updated_ms` 使用 `CLOCK_MONOTONIC` 毫秒。`meta_held` 为 true 时守护进程每秒刷新一次 `updated_ms` 作为心跳。暂存区窗口作为一个普通工作区追加在 `workspaces` 末尾（只有存在暂存窗口时才出现），前端使用与其它工作区完全相同的 pill 代码渲染；前端不区分工作区与暂存区。
+`workspaces[]` 中 `index` 是与 provider 无关的 1-based 工作区序号，`name` 是合成器返回的原始工作区名称（可能为空），`id` 用于后端 provider 激活工作区。配置 `workspace_slots` / `workspace_count` 后，缺失的静态槽位会以空工作区补全，点击时通过 `activate_workspace` 让 provider 创建/切换到对应工作区。`updated_ms` 使用 `CLOCK_MONOTONIC` 毫秒。`meta_held` 为 true 时守护进程每秒刷新一次 `updated_ms` 作为心跳。暂存区窗口作为一个普通工作区追加在 `workspaces` 末尾（只有存在暂存窗口时才出现），前端使用与其它工作区完全相同的 pill 代码渲染；前端不区分工作区与暂存区。
 
 `icons.json`：
 
