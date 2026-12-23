@@ -203,6 +203,68 @@ fn drain_wake_fd(fd: RawFd) {
     }
 }
 
+fn microphone_active() -> bool {
+    let Ok(out) = std::process::Command::new("pactl")
+        .args(["list", "source-outputs"])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let Ok(sources_out) = std::process::Command::new("pactl")
+        .args(["list", "short", "sources"])
+        .output()
+    else {
+        return false;
+    };
+    let mut source_names: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
+    if sources_out.status.success() {
+        for line in String::from_utf8_lossy(&sources_out.stdout).lines() {
+            let mut it = line.split_whitespace();
+            let Some(idx) = it.next().and_then(|s| s.parse::<i64>().ok()) else { continue };
+            let Some(name) = it.next() else { continue };
+            source_names.insert(idx, name.to_string());
+        }
+    }
+    parse_source_outputs_active(
+        &String::from_utf8_lossy(&out.stdout),
+        &source_names,
+    )
+}
+
+fn parse_source_outputs_active(
+    text: &str,
+    source_names: &std::collections::HashMap<i64, String>,
+) -> bool {
+    for block in text.split("Source Output #").skip(1) {
+        let mut source_idx: Option<i64> = None;
+        let mut corked = false;
+        for line in block.lines() {
+            let line = line.trim();
+            if let Some(v) = line.strip_prefix("Source:") {
+                source_idx = v.trim().parse::<i64>().ok();
+            } else if let Some(v) = line.strip_prefix("Corked:") {
+                corked = v.trim().eq_ignore_ascii_case("yes");
+            }
+        }
+        if corked {
+            continue;
+        }
+        if let Some(idx) = source_idx {
+            if let Some(name) = source_names.get(&idx) {
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".monitor") || lower.contains(".monitor") {
+                    continue;
+                }
+            }
+        }
+        return true;
+    }
+    false
+}
+
 fn mako_notification_count() -> u32 {
     let Ok(out) = std::process::Command::new("makoctl")
         .args(["list", "-j"])
@@ -325,6 +387,7 @@ struct Daemon {
     bar_dirty: bool,
     bar_tick_at: i64,
     notifications_check_at: i64,
+    microphone_check_at: i64,
     last_system: Option<system::SystemSnapshot>,
     top_bars: top_bars::TopBars,
     top_bars_cfg: serde_json::Value,
@@ -638,6 +701,8 @@ impl Daemon {
         if bc_changed {
             self.bar_content_cfg = new_bc;
             self.bar_dirty = true;
+            self.notifications_check_at = 0;
+            self.microphone_check_at = 0;
         }
         if tb_changed {
             self.top_bars_cfg = new_tb;
@@ -703,6 +768,17 @@ impl Daemon {
         }
     }
 
+    fn poll_microphone(&mut self) {
+        let active = if bar::BarContent::needs_microphone(&self.bar_content_cfg) {
+            microphone_active()
+        } else {
+            false
+        };
+        if self.bar_content.set_microphone_active(active) {
+            self.bar_dirty = true;
+        }
+    }
+
     fn poll_notifications(&mut self) {
         let count = if bar::BarContent::needs_notifications(&self.bar_content_cfg) {
             mako_notification_count()
@@ -757,10 +833,12 @@ impl Daemon {
         self.write_state(false);
         self.write_system();
         self.poll_notifications();
+        self.poll_microphone();
         self.write_bar_items();
         self.bar_dirty = false;
         self.bar_tick_at = now_ms() + 1000;
         self.notifications_check_at = now_ms() + 1000;
+        self.microphone_check_at = now_ms() + 1000;
 
         loop {
             let now = now_ms();
@@ -771,6 +849,10 @@ impl Daemon {
             if now >= self.notifications_check_at {
                 self.poll_notifications();
                 self.notifications_check_at = now + 1000;
+            }
+            if now >= self.microphone_check_at {
+                self.poll_microphone();
+                self.microphone_check_at = now + 1000;
             }
             if self.bar_dirty {
                 self.write_bar_items();
@@ -838,7 +920,8 @@ impl Daemon {
                 .min(self.config_check_at)
                 .min(self.system_check_at)
                 .min(self.bar_tick_at)
-                .min(self.notifications_check_at);
+                .min(self.notifications_check_at)
+                .min(self.microphone_check_at);
             if self.meta_held {
                 if let Some(t) = self.refresh_at {
                     next = next.min(t);
@@ -998,6 +1081,7 @@ fn main() {
         bar_dirty: false,
         bar_tick_at: 0,
         notifications_check_at: 0,
+        microphone_check_at: 0,
         last_system: None,
         top_bars: top_bars::TopBars::new(),
         top_bars_cfg: serde_json::Value::Null,
@@ -1065,6 +1149,20 @@ mod workspace_tests {
         assert_eq!(out[1].id, 2);
         assert_eq!(out[2].id, -1_000_002);
         assert!(out[2].windows.is_empty());
+    }
+
+    #[test]
+    fn microphone_parser_ignores_monitor_and_corked() {
+        let map = std::collections::HashMap::from([
+            (10i64, "alsa_output.pci.monitor".to_string()),
+            (11i64, "alsa_input.pci.mic".to_string()),
+        ]);
+        let monitor = "Source Output #1\n\tSource: 10\n\tCorked: no\n";
+        assert!(!parse_source_outputs_active(monitor, &map));
+        let mic = "Source Output #1\n\tSource: 11\n\tCorked: no\n";
+        assert!(parse_source_outputs_active(mic, &map));
+        let corked = "Source Output #1\n\tSource: 11\n\tCorked: yes\n";
+        assert!(!parse_source_outputs_active(corked, &map));
     }
 
     #[test]

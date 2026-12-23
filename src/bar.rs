@@ -55,6 +55,7 @@ pub struct BarContent {
     beats: HashMap<String, u64>,
     last_system_updated_ms: i64,
     notifications_count: u32,
+    microphone_active: bool,
 }
 
 impl BarContent {
@@ -65,6 +66,7 @@ impl BarContent {
             beats: HashMap::new(),
             last_system_updated_ms: i64::MIN,
             notifications_count: 0,
+            microphone_active: false,
         }
     }
 
@@ -76,7 +78,9 @@ impl BarContent {
                 for v in arr {
                     if let Some(name) = v.as_str() {
                         let base = name.split(':').next().unwrap_or(name);
-                        if matches!(base, "battery" | "temperature" | "cpu" | "memory" | "network" | "volume") {
+                        if base == "flags" {
+                            out.insert("volume".to_string());
+                        } else if matches!(base, "battery" | "temperature" | "cpu" | "memory" | "network" | "volume") {
                             out.insert(base.to_string());
                         }
                     }
@@ -96,7 +100,7 @@ impl BarContent {
                 for v in arr {
                     if let Some(name) = v.as_str() {
                         let base = name.split(':').next().unwrap_or(name);
-                        if base == "notifications" {
+                        if base == "notifications" || base == "flags" {
                             return true;
                         }
                     }
@@ -111,6 +115,34 @@ impl BarContent {
             return false;
         }
         self.notifications_count = count;
+        true
+    }
+
+    pub fn needs_microphone(cfg: &Value) -> bool {
+        if !val_bool(Some(cfg), "enabled", true) {
+            return false;
+        }
+        let items = cfg.get("items");
+        for island in ["left", "center", "right"] {
+            if let Some(arr) = items.and_then(|i| i.get(island)).and_then(|v| v.as_array()) {
+                for v in arr {
+                    if let Some(name) = v.as_str() {
+                        let base = name.split(':').next().unwrap_or(name);
+                        if base == "flags" {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn set_microphone_active(&mut self, active: bool) -> bool {
+        if self.microphone_active == active {
+            return false;
+        }
+        self.microphone_active = active;
         true
     }
 
@@ -134,6 +166,7 @@ impl BarContent {
             "clock",
             "bar-workspaces",
             "notifications",
+            "flags",
         ];
         if !known.contains(&name) {
             return false;
@@ -381,6 +414,7 @@ impl BarContent {
             "clock" => 5,
             "bar-workspaces" => 2,
             "notifications" => 6,
+            "flags" => 1,
             _ => 0,
         };
         let slots = val_i64(wcfg, "slots", slots_default as i64).clamp(0, 64) as u32;
@@ -403,6 +437,34 @@ impl BarContent {
             configured_color
         };
         let (text, color_out, align_out) = match name {
+            "flags" => {
+                let mut mask = 0u32;
+                if self.microphone_active {
+                    mask |= 0x01; // Braille dot 1: top
+                }
+                if self.notifications_count > 0 {
+                    mask |= 0x02; // Braille dot 2: middle
+                }
+                if sys.volume.available && !sys.volume.muted && sys.volume.percent > 0.0 {
+                    mask |= 0x04; // Braille dot 3: bottom
+                }
+                if mask == 0 && val_bool(wcfg, "hide_when_none", false) {
+                    return None;
+                }
+                let text = char::from_u32(0x2800 + mask)
+                    .unwrap_or('\u{2800}')
+                    .to_string();
+                let default_red = "rgba(255, 95, 109, 0.95)".to_string();
+                let color_out = color.or_else(|| {
+                    Some(
+                        wcfg.and_then(|v| v.get("color"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or(default_red),
+                    )
+                });
+                (text, color_out, align)
+            }
             "notifications" => {
                 let glyph = val_str(wcfg, "glyph", "\u{f0f3}").to_string();
                 let show_count = val_bool(wcfg, "show_count", true);
@@ -907,6 +969,46 @@ mod tests {
         let items = bc.collect(&cfg, &sys, &Snapshot::default(), 5_000);
         let it = items.iter().find(|i| i.id == "cpu").unwrap();
         assert_eq!(it.color.as_deref(), Some("rgba(255,255,255,0.88)"));
+    }
+
+    #[test]
+    fn braille_flags_encode_mic_notification_volume() {
+        let cfg = json!({
+            "enabled": true,
+            "items": { "left": [], "center": ["flags"], "right": [] },
+            "widgets": { "flags": { "font_size": 16, "slots": 1 } }
+        });
+        let mut bc = BarContent::new();
+        let mut sys = base_sys(5_000);
+        sys.volume = VolumeInfo { available: true, percent: 40.0, muted: false };
+        let snap = Snapshot::default();
+        let text = |bc: &mut BarContent, sys: &crate::system::SystemSnapshot| {
+            let items = bc.collect(&cfg, sys, &snap, 5_000);
+            let it = items.iter().find(|i| i.id == "flags").unwrap();
+            it.text.clone()
+        };
+        assert_eq!(text(&mut bc, &sys), "\u{2804}");
+        bc.set_microphone_active(true);
+        assert_eq!(text(&mut bc, &sys), "\u{2805}");
+        bc.set_microphone_active(false);
+        bc.set_notifications_count(1);
+        assert_eq!(text(&mut bc, &sys), "\u{2806}");
+        bc.set_microphone_active(true);
+        assert_eq!(text(&mut bc, &sys), "\u{2807}");
+        bc.set_notifications_count(0);
+        bc.set_microphone_active(false);
+        sys.volume.muted = true;
+        assert_eq!(text(&mut bc, &sys), "\u{2800}");
+        sys.volume.muted = false;
+        sys.volume.percent = 0.0;
+        assert_eq!(text(&mut bc, &sys), "\u{2800}");
+        sys.volume.percent = 30.0;
+        bc.set_notifications_count(1);
+        bc.set_microphone_active(true);
+        assert_eq!(text(&mut bc, &sys), "\u{2807}");
+        assert!(BarContent::needs_microphone(&cfg));
+        assert!(BarContent::needs_notifications(&cfg));
+        assert!(BarContent::needed_metrics(&cfg).contains("volume"));
     }
 
     #[test]
