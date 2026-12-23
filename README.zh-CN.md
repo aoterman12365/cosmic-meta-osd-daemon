@@ -87,7 +87,7 @@ cargo test
 | `icon_theme` | `""` | 图标主题覆盖；留空则跟随 `GTK_ICON_THEME` / GTK 设置 |
 | `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | 图标主题回退搜索顺序 |
 | `scratchpad_name` | `scratch` | 暂存区窗口作为工作区条目输出时使用的工作区名称（最长 64 字符）；没有暂存窗口时不生成该工作区 |
-| `system_poll_ms` | `2000` | 系统指标采样和写入 `system.json` 的间隔（毫秒，限制 500–60000） |
+| `system_poll_ms` | `2000` | 系统指标采样和写入 `data-system.json` 的间隔（毫秒，限制 500–60000） |
 | `workspace_slots` | `[]` | 静态工作区槽位列表（字符串或数字），例如 `["1","2","3","4","5","6","7","8"]`。仅对静态工作区 provider（sway/scroll）生效；动态 provider（niri、Hyprland、mango）直接使用合成器返回的工作区，不再合成空槽位 |
 | `workspace_count` | `0` | `workspace_slots` 为空时的简写：生成 `1..N` 个工作区槽位（0 表示关闭，最多 64） |
 
@@ -109,8 +109,7 @@ cargo test
 - `data-workspaces.json` — 工作区/窗口列表、图标路径和活动 bar 标签
 - `data-tray.json` / `tray/icon-*.png` — StatusNotifierItem item 与渲染图标
 - `data-media.json` — 媒体元数据、播放状态、进度、封面路径/取色和可视化数值
-- `bar-items.json` — 后端生成的完整顶栏 item（`id`、`text`、字体、颜色、槽位、island/order、`beat`），前端只读取渲染；显示项布局与提醒阈值在后端 `backend.json` 的 `bar_content` 中配置
-- `control.sock` — 前端动作通道：接收 `activate_workspace` / `focus_window` / `refresh` / `set_interests` / `trigger_alert` 请求
+- `workspaces.sock` — 前端动作通道：接收 `activate_workspace` / `focus_window` / `refresh` 请求
 
 `state.json`：
 
@@ -180,25 +179,20 @@ cargo test
 }
 ```
 
-`system.json`：
+`data-system.json`：
 
 ```json
 {
   "version": 1,
   "updated_ms": 10979378,
-  "battery": { "available": true, "percent": 78.0, "status": "Discharging" },
-  "temperature": { "available": true, "celsius": 47.0 },
-  "cpu": { "available": true, "percent": 12.5 },
-  "memory": { "available": true, "percent": 46.2, "used_gb": 7.4, "total_gb": 16.0 },
-  "network": {
-    "available": true,
-    "connected": true,
-    "kind": "wifi",
-    "interface": "wlan0",
-    "rx_bps": 2048.0,
-    "tx_bps": 512.0
+  "metrics": {
+    "cpu": { "available": true, "value": 12.5 },
+    "memory": { "available": true, "value": 46.2 },
+    "battery": { "available": true, "value": 78.0 },
+    "temperature": { "available": true, "value": 47.0 }
   },
-  "volume": { "available": true, "percent": 40.0, "muted": false }
+  "network": { "available": true, "connected": true, "kind": "wifi" },
+  "flags": { "microphone": false, "notifications": false, "volume": true }
 }
 ```
 
@@ -206,22 +200,19 @@ cargo test
 - 温度：优先 `x86_pkg_temp` / `TCPU` 等 CPU thermal zone，回退 `coretemp` / `k10temp` hwmon
 - CPU：`/proc/stat` 差值计算
 - 内存：`/proc/meminfo` 的 `MemTotal` 和 `MemAvailable`
-- 网络：`/proc/net/route` 默认路由接口 + `/sys/class/net` 类型/状态 + `/proc/net/dev` 速率
-- 音量：优先 `wpctl get-volume @DEFAULT_AUDIO_SINK@`，回退 `pactl`；未声明需要 `volume` 时不会执行命令
-- 某项硬件不存在时对应 `available` 为 `false`；`system_poll_ms` 控制刷新频率，`updated_ms` 同样使用 `CLOCK_MONOTONIC` 毫秒。
-- `bar-items.json` 在 daemon 循环中按需重新生成（时钟每秒、每次系统采样后、工作区/配置/手动触发变化后），仅在内容变化时原子写入。温度 `high` / `hysteresis` / `samples` / `cooldown_ms` 等提醒状态和单调递增的 `beat` 计数保存在后端内存中，前端重启不会丢失。
-- 前端通过 `{"action":"set_interests","metrics":["battery","temperature","cpu","memory","network","volume"]}` 声明兴趣；集合为空时停止系统采样与写入，以保持未启用组件时低开销。`--dump-system` 不经过兴趣过滤，输出全部字段。
+- 网络：`/proc/net/route` 默认路由接口 + `/sys/class/net` 类型/状态
+- 音量：优先 `wpctl get-volume @DEFAULT_AUDIO_SINK@`，回退 `pactl`
+- 某项硬件不存在时对应 `available` 为 `false`；`system_poll_ms` 控制刷新频率，`updated_ms` 使用 `CLOCK_MONOTONIC` 毫秒。
+- `data-system.json` 仅在语义内容变化时原子写入。
 
-### `control.sock`
+### `workspaces.sock`
 
-权限 `0600` 的 Unix domain socket，前端通过 JSON 行发送通用动作，后端交给当前 provider 执行：
+权限 `0600` 的 Unix domain socket，前端通过 JSON 行发送通用动作，workspace 服务交给当前 provider 执行：
 
 ```json
 {"action":"activate_workspace","id":2,"name":"2"}
 {"action":"focus_window","id":"window-identifier"}
 {"action":"refresh"}
-{"action":"set_interests","metrics":["cpu","memory","network","volume"]}
-{"action":"trigger_alert","widget":"cpu"}
 ```
 
 provider 实现：
@@ -240,21 +231,21 @@ https://github.com/aoterman12365/meta-shell
 ## 🔍 调试
 
 ```bash
-# 输出当前合成器的规范化工作区/窗口状态（暂存区工作区也包含在 workspaces 中）
-meta-shell-daemon --dump
+# 输出归一化 workspace/window 状态
+meta-shell-workspaces --dump
 
-# 输出一次当前系统指标快照
-meta-shell-daemon --dump-system
+# 强制 provider（启动对应 per-WM 二进制）
+meta-shell-workspaces --provider niri --dump
+meta-shell-workspaces --provider cosmic --dump
 
-# 强制指定 provider
-meta-shell-daemon --provider niri --dump
-meta-shell-daemon --provider cosmic --dump
+# 输出一次系统指标快照
+meta-shell-system --dump
 
 # 详细日志
-meta-shell-daemon -v
+meta-shell-workspaces -v
 ```
 
-运行时也可以用 `META_SHELL_PROVIDER` 强制指定 provider。
+运行时也可以用 `META_SHELL_PROVIDER` 强制 provider。
 
 ## 📄 许可证
 

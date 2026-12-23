@@ -87,7 +87,7 @@ See [`examples/backend.json`](examples/backend.json).
 | `icon_theme` | `""` | Icon theme override; empty follows `GTK_ICON_THEME` / GTK settings |
 | `fallback_themes` | `["hicolor","Adwaita","Cosmic","Papirus","breeze","breeze-dark"]` | Fallback icon theme search order |
 | `scratchpad_name` | `scratch` | Workspace name used when emitting scratchpad windows as a workspace entry (max 64 chars); no workspace is emitted when scratchpad is empty |
-| `system_poll_ms` | `2000` | System metrics sampling / `system.json` write interval in milliseconds (clamped 500–60000) |
+| `system_poll_ms` | `2000` | System metrics sampling / `data-system.json` write interval in milliseconds (clamped 500–60000) |
 | `workspace_slots` | `[]` | Static workspace slot list (strings or numbers), e.g. `["1","2","3","4","5","6","7","8"]`. Only applied for static-workspace providers (sway/scroll); dynamic providers (niri, Hyprland, mango) use their reported workspaces as-is without synthesized empty slots |
 | `workspace_count` | `0` | Shorthand when `workspace_slots` is empty: generate slots `1..N` (0 disables, max 64) |
 
@@ -109,7 +109,7 @@ Files:
 - `data-workspaces.json` — workspace/window list, icon paths and active bar label
 - `data-tray.json` / `tray/icon-*.png` — StatusNotifierItem items and rendered icons
 - `data-media.json` — media metadata, playback state, progress, cover path/palette and visualizer values
-- `control.sock` — frontend action channel: accepts `activate_workspace` / `focus_window` / `refresh` / `set_interests` / `trigger_alert` requests
+- `workspaces.sock` — frontend action channel: accepts `activate_workspace` / `focus_window` / `refresh` requests
 
 `state.json`:
 
@@ -179,25 +179,20 @@ In `workspaces[]`, `index` is a provider-independent 1-based workspace ordinal, 
 }
 ```
 
-`data-system.json` (metrics/network/flags subset):
+`data-system.json`:
 
 ```json
 {
   "version": 1,
   "updated_ms": 10979378,
-  "battery": { "available": true, "percent": 78.0, "status": "Discharging" },
-  "temperature": { "available": true, "celsius": 47.0 },
-  "cpu": { "available": true, "percent": 12.5 },
-  "memory": { "available": true, "percent": 46.2, "used_gb": 7.4, "total_gb": 16.0 },
-  "network": {
-    "available": true,
-    "connected": true,
-    "kind": "wifi",
-    "interface": "wlan0",
-    "rx_bps": 2048.0,
-    "tx_bps": 512.0
+  "metrics": {
+    "cpu": { "available": true, "value": 12.5 },
+    "memory": { "available": true, "value": 46.2 },
+    "battery": { "available": true, "value": 78.0 },
+    "temperature": { "available": true, "value": 47.0 }
   },
-  "volume": { "available": true, "percent": 40.0, "muted": false }
+  "network": { "available": true, "connected": true, "kind": "wifi" },
+  "flags": { "microphone": false, "notifications": false, "volume": true }
 }
 ```
 
@@ -205,22 +200,19 @@ In `workspaces[]`, `index` is a provider-independent 1-based workspace ordinal, 
 - Temperature: prefers CPU thermal zones such as `x86_pkg_temp` / `TCPU`, falls back to `coretemp` / `k10temp` hwmon sensors
 - CPU: delta from `/proc/stat`
 - Memory: `MemTotal` and `MemAvailable` from `/proc/meminfo`
-- Network: default-route interface from `/proc/net/route`, kind/state from `/sys/class/net`, rates from `/proc/net/dev`
-- Volume: prefers `wpctl get-volume @DEFAULT_AUDIO_SINK@`, falls back to `pactl`; not executed unless `volume` is requested
-- Missing hardware sets the corresponding `available` to `false`; `system_poll_ms` controls the refresh interval and `updated_ms` also uses `CLOCK_MONOTONIC` milliseconds.
-- `bar-items.json` is regenerated in the daemon loop (every second for the clock, after each system sample, and on workspace/config/trigger changes) and written atomically only when content changes. Alert state such as temperature `high` / `hysteresis` / `samples` / `cooldown_ms` and the monotonic `beat` counters live in backend memory, so a frontend restart does not lose them.
-- The frontend declares interests with `{"action":"set_interests","metrics":["battery","temperature","cpu","memory","network","volume"]}`; an empty set stops system sampling/writes to keep unused widgets at zero cost. `--dump-system` bypasses interest filtering and prints every field.
+- Network: default-route interface from `/proc/net/route`, kind/state from `/sys/class/net`
+- Volume: prefers `wpctl get-volume @DEFAULT_AUDIO_SINK@`, falls back to `pactl`
+- Missing hardware sets the corresponding `available` to `false`; `system_poll_ms` controls the refresh interval and `updated_ms` uses `CLOCK_MONOTONIC` milliseconds.
+- `data-system.json` is written atomically only when its semantic content changes.
 
-### `control.sock`
+### `workspaces.sock`
 
-A `0600` Unix domain socket accepting newline-delimited JSON actions from the frontend; the daemon dispatches them through the active provider:
+A `0600` Unix domain socket accepting newline-delimited JSON actions from the frontend; the workspace service dispatches them through the active provider:
 
 ```json
 {"action":"activate_workspace","id":2,"name":"2"}
 {"action":"focus_window","id":"window-identifier"}
 {"action":"refresh"}
-{"action":"set_interests","metrics":["cpu","memory","network","volume"]}
-{"action":"trigger_alert","widget":"cpu"}
 ```
 
 Provider mappings:
@@ -239,18 +231,18 @@ https://github.com/aoterman12365/meta-shell
 ## 🔍 Debugging
 
 ```bash
-# dump normalized workspace/window state (the scratchpad workspace is included in workspaces)
-meta-shell-daemon --dump
+# dump normalized workspace/window state
+meta-shell-workspaces --dump
+
+# force a provider (selects the per-WM binary)
+meta-shell-workspaces --provider niri --dump
+meta-shell-workspaces --provider cosmic --dump
 
 # dump one system-metrics snapshot
-meta-shell-daemon --dump-system
-
-# force a provider
-meta-shell-daemon --provider niri --dump
-meta-shell-daemon --provider cosmic --dump
+meta-shell-system --dump
 
 # verbose logs
-meta-shell-daemon -v
+meta-shell-workspaces -v
 ```
 
 At runtime `META_SHELL_PROVIDER` can also force a provider.
