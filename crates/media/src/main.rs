@@ -1,9 +1,12 @@
 #![recursion_limit = "256"]
 
+mod cava;
 mod mpris;
 
-use mpris::{MediaMonitor, PlaybackStatus};
+use cava::CavaProcess;
+use meta_shell_common::config::{config_path, load_config};
 use meta_shell_common::runtime::{ensure_runtime_dir, log, now_ms, write_atomic};
+use mpris::{MediaMonitor, PlaybackStatus};
 use serde_json::json;
 use std::path::PathBuf;
 use std::thread;
@@ -156,6 +159,12 @@ fn main() {
     let monitor = MediaMonitor::spawn();
     let shared = monitor.shared();
     shared.set_visible(true);
+    let backend_cfg = load_config(&config_path());
+    let cava_cfg = backend_cfg.cava;
+    let bars = cava_cfg.bars;
+    let mut cava: Option<CavaProcess> = None;
+    let mut displayed = vec![0.0f32; bars];
+    let mut cava_retry_at = Instant::now();
     let mut last_key = String::new();
     let mut palette_cache: Option<(String, Vec<String>)> = None;
     log("started media data service");
@@ -197,8 +206,45 @@ fn main() {
         } else {
             0.0
         };
+        let playing = status == "playing";
+        let want_cava = has_media && playing && cava_cfg.enabled;
+        if want_cava {
+            if cava.is_none() && Instant::now() >= cava_retry_at {
+                cava = CavaProcess::spawn(&cava_cfg, &runtime, bars);
+                if cava.is_none() {
+                    cava_retry_at = Instant::now() + Duration::from_secs(3);
+                }
+            }
+            if let Some(process) = cava.as_mut() {
+                if !process.is_running() {
+                    cava = None;
+                    displayed.fill(0.0);
+                    cava_retry_at = Instant::now() + Duration::from_secs(2);
+                }
+            }
+        } else {
+            cava = None;
+            displayed.fill(0.0);
+        }
+
+        let target = cava
+            .as_ref()
+            .map(|process| process.latest())
+            .unwrap_or_else(|| vec![0.0; bars]);
+        for (i, slot) in displayed.iter_mut().enumerate() {
+            let goal = target.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            // Fast attack, slower decay; values are already normalized 0..1.
+            let factor = if goal > *slot { 0.62 } else { 0.16 };
+            *slot += (goal - *slot) * factor;
+            if *slot < 0.003 {
+                *slot = 0.0;
+            }
+        }
         let visualizer: Vec<f32> = if has_media {
-            vec![0.08; 12]
+            displayed
+                .iter()
+                .map(|v| (v * 1000.0).round() / 1000.0)
+                .collect()
         } else {
             Vec::new()
         };
@@ -233,6 +279,7 @@ fn main() {
                 }
             }
         }
-        thread::sleep(Duration::from_millis(500));
+        let interval = if has_media && playing { 33 } else { 500 };
+        thread::sleep(Duration::from_millis(interval));
     }
 }

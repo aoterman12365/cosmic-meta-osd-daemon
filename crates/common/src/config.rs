@@ -13,6 +13,32 @@ pub struct BackendConfig {
     pub workspace_count: u32,
     pub bar_content: serde_json::Value,
     pub top_bars: serde_json::Value,
+    pub cava: CavaConfig,
+}
+
+#[derive(Clone, Debug)]
+pub struct CavaConfig {
+    pub enabled: bool,
+    pub bars: usize,
+    pub framerate: u32,
+    pub sensitivity: i32,
+    pub input_method: String,
+    pub input_source: String,
+    pub cava_path: String,
+}
+
+impl Default for CavaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bars: 12,
+            framerate: 30,
+            sensitivity: 100,
+            input_method: "pulse".into(),
+            input_source: "auto".into(),
+            cava_path: "cava".into(),
+        }
+    }
 }
 
 impl Default for BackendConfig {
@@ -34,6 +60,7 @@ impl Default for BackendConfig {
             workspace_count: 0,
             bar_content: serde_json::Value::Null,
             top_bars: serde_json::Value::Null,
+            cava: CavaConfig::default(),
         }
     }
 }
@@ -49,6 +76,7 @@ struct RawConfig {
     workspace_count: Option<i64>,
     bar_content: Option<serde_json::Value>,
     top_bars: Option<serde_json::Value>,
+    cava: Option<serde_json::Value>,
 }
 
 pub fn config_path() -> PathBuf {
@@ -130,6 +158,29 @@ pub fn load_config(path: &PathBuf) -> BackendConfig {
         if tb.is_object() {
             cfg.top_bars = tb;
         }
+    }
+    if let Some(cava) = raw.cava.filter(|v| v.is_object()) {
+        let bool_v = |key: &str, def: bool| cava.get(key).and_then(|v| v.as_bool()).unwrap_or(def);
+        let f64_v = |key: &str, def: f64| {
+            cava.get(key)
+                .and_then(|v| v.as_f64())
+                .unwrap_or(def)
+        };
+        let str_v = |key: &str, def: &str| {
+            cava.get(key)
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| def.to_string())
+        };
+        cfg.cava.enabled = bool_v("enabled", cfg.cava.enabled);
+        cfg.cava.bars = f64_v("bars", cfg.cava.bars as f64).round().clamp(1.0, 32.0) as usize;
+        cfg.cava.framerate = f64_v("framerate", cfg.cava.framerate as f64).round().clamp(10.0, 60.0) as u32;
+        cfg.cava.sensitivity = f64_v("sensitivity", cfg.cava.sensitivity as f64).round().clamp(1.0, 300.0) as i32;
+        cfg.cava.input_method = str_v("input_method", &cfg.cava.input_method);
+        cfg.cava.input_source = str_v("input_source", &cfg.cava.input_source);
+        cfg.cava.cava_path = str_v("cava_path", &cfg.cava.cava_path);
     }
     cfg
 }
