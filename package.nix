@@ -19,10 +19,7 @@ rustPlatform.buildRustPackage {
       meta-shell-workspaces \
       meta-shell-system \
       meta-shell-tray \
-      meta-shell-bar \
-      meta-shell-topbars \
-      meta-shell-media \
-      meta-shell-osd
+      meta-shell-media
     do
       for dir in target/release target/*/release; do
         if [ -x "$dir/$bin" ]; then
@@ -35,7 +32,7 @@ rustPlatform.buildRustPackage {
   '';
 
   meta = {
-    description = "Modular workspace, system, tray, bar and top-bars backend services for meta-shell";
+    description = "Dynamic data producers for the meta-shell Wayland overlay";
     homepage = "https://github.com/aoterman12365/meta-shell-daemon";
     license = lib.licenses.mit;
     platforms = lib.platforms.linux;

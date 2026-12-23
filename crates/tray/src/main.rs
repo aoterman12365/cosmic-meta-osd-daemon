@@ -1,9 +1,12 @@
+use meta_shell_common::color::Color;
 use meta_shell_common::config::load_config;
 use meta_shell_common::icons::IconResolver;
 use meta_shell_common::runtime::{
-    config_path, ensure_runtime_dir, log, now_ms, write_atomic,
+    config_path, ensure_runtime_dir, frontend_config_path, log, now_ms, read_file_limited,
+    write_atomic,
 };
 use serde::Serialize;
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -20,13 +23,6 @@ struct TrayItemOut {
     icon_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     icon_name: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-struct TrayFile {
-    version: u32,
-    updated_ms: i64,
-    items: Vec<TrayItemOut>,
 }
 
 struct TrayRenderer {
@@ -49,7 +45,7 @@ impl TrayRenderer {
         }
     }
 
-    fn render_items(&mut self, items: &[(String, StatusNotifierItem)], now_ms: i64) -> (String, String) {
+    fn render_items(&mut self, items: &[(String, StatusNotifierItem)], now_ms: i64, frontend_cfg: &Value) -> (String, String) {
         let mut list: Vec<&(String, StatusNotifierItem)> = items.iter().collect();
         list.sort_by(|a, b| {
             a.1.id
@@ -109,14 +105,10 @@ impl TrayRenderer {
                 icon_name,
             });
         }
-        let items_key = serde_json::to_string(&out).unwrap_or_else(|_| "[]".into());
-        let file = TrayFile {
-            version: 1,
-            updated_ms: now_ms,
-            items: out,
-        };
-        let json = serde_json::to_string(&file).unwrap_or_else(|_| "{}".into());
-        (items_key, json)
+        let key = serde_json::to_string(&out).unwrap_or_else(|_| "[]".into());
+        let view = build_view(&out, frontend_cfg, now_ms);
+        let json = serde_json::to_string(&view).unwrap_or_else(|_| "{}".into());
+        (key, json)
     }
 
     fn write_pixmap_icon(&self, pm: &IconPixmap, item_id: &str) -> Option<String> {
@@ -185,13 +177,156 @@ fn best_pixmap(list: &[IconPixmap]) -> Option<&IconPixmap> {
         .max_by_key(|p| p.width as i64 * p.height as i64)
 }
 
-fn empty_file() -> String {
-    serde_json::to_string(&TrayFile {
-        version: 1,
-        updated_ms: now_ms(),
-        items: Vec::new(),
-    })
+fn empty_view(now_ms: i64) -> String {
+    serde_json::to_string(&json!({
+        "version": 1,
+        "updated_ms": now_ms,
+        "has_items": false,
+        "icon": 24.3,
+        "gap": 5.4,
+        "font_family": "Sans",
+        "action": Value::Null,
+        "columns": [],
+    }))
     .unwrap_or_else(|_| "{}".into())
+}
+
+fn build_view(items: &[TrayItemOut], frontend_cfg: &Value, now_ms: i64) -> Value {
+    let ui_scale = vf(frontend_cfg, "ui_scale", 1.0);
+    let font_family = frontend_cfg
+        .get("font_family")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Sans")
+        .to_string();
+    let wcfg = frontend_cfg
+        .get("widgets")
+        .and_then(|w| w.get("tray"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let rows = vi(&wcfg, "rows", 4).clamp(1, 16) as usize;
+    let max_columns = vi(&wcfg, "max_columns", 16).clamp(1, 64) as usize;
+    let icon = vf(&wcfg, "icon_size", 18.0).clamp(4.0, 256.0) * ui_scale;
+    let gap = vf(&wcfg, "gap", 4.0).clamp(0.0, 64.0) * ui_scale;
+    let attention = opt_color(&wcfg, "attention_color")
+        .unwrap_or_else(|| Color::new(1.0, 0.42, 0.42, 1.0));
+    let fallback = opt_color(&wcfg, "fallback_color")
+        .unwrap_or_else(|| Color::new(1.0, 1.0, 1.0, 0.65));
+    let n = items.len();
+    let cap = rows * max_columns;
+    let cells = n.min(cap);
+    let overflow = n > cap;
+    let show_n = if overflow { cells.saturating_sub(1) } else { cells };
+    let cols = cells.div_ceil(rows).max(1);
+    let extra = n.saturating_sub(show_n);
+    let mut columns: Vec<Value> = Vec::new();
+    if n > 0 {
+        for col in 0..cols {
+            let mut column = Vec::new();
+            for row in 0..rows {
+                let idx = col * rows + row;
+                if idx >= cells {
+                    break;
+                }
+                if overflow && idx == show_n {
+                    column.push(json!({
+                        "has_icon": false,
+                        "is_text": true,
+                        "icon": Value::Null,
+                        "label": format!("+{extra}"),
+                        "bg": fallback.with_alpha(0.16).css(),
+                        "radius": ui_scale * 4.0,
+                        "color": fallback.css(),
+                        "font_size": ui_scale * 10.0,
+                    }));
+                    continue;
+                }
+                let it = &items[idx];
+                let attention_item = it.status == "NeedsAttention";
+                let color = if attention_item { attention } else { fallback };
+                if let Some(path) = it.icon_path.as_deref().filter(|s| !s.is_empty()) {
+                    column.push(json!({
+                        "has_icon": true,
+                        "is_text": false,
+                        "icon": path,
+                        "label": "",
+                        "bg": if attention_item { attention.with_alpha(0.22).css() } else { "rgba(0, 0, 0, 0)".to_string() },
+                        "radius": ui_scale * 4.0,
+                        "color": color.css(),
+                        "font_size": ui_scale * 11.0,
+                    }));
+                } else {
+                    let label = it
+                        .id
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_default();
+                    column.push(json!({
+                        "has_icon": false,
+                        "is_text": true,
+                        "icon": Value::Null,
+                        "label": label,
+                        "bg": color.with_alpha(color.a * 0.28).css(),
+                        "radius": icon * 0.22,
+                        "color": color.css(),
+                        "font_size": ui_scale * 11.0,
+                    }));
+                }
+            }
+            columns.push(Value::Array(column));
+        }
+    }
+    json!({
+        "version": 1,
+        "updated_ms": now_ms,
+        "has_items": n > 0,
+        "icon": icon,
+        "gap": gap,
+        "font_family": font_family,
+        "action": action_from_widget(&wcfg),
+        "columns": columns,
+    })
+}
+
+fn action_from_widget(wcfg: &Value) -> Value {
+    let Some(act) = wcfg.get("on_click").and_then(|v| v.as_object()) else {
+        return Value::Null;
+    };
+    let mut out = Map::new();
+    if act.get("hide_osd").and_then(|v| v.as_bool()).unwrap_or(false) {
+        out.insert("hide_osd".into(), Value::Bool(true));
+    }
+    if let Some(s) = act.get("socket").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        out.insert("socket".into(), Value::String(s.to_string()));
+    }
+    if let Some(s) = act.get("message").and_then(|v| v.as_str()) {
+        out.insert("message".into(), Value::String(s.to_string()));
+    }
+    if out.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(out)
+    }
+}
+
+fn opt_color(cfg: &Value, key: &str) -> Option<Color> {
+    cfg.get(key).and_then(|v| v.as_str()).and_then(Color::parse)
+}
+
+fn vf(v: &Value, key: &str, def: f32) -> f32 {
+    match v.get(key) {
+        Some(Value::Number(n)) => n.as_f64().map(|x| x as f32).unwrap_or(def),
+        Some(Value::String(s)) => s.parse::<f32>().unwrap_or(def),
+        _ => def,
+    }
+}
+
+fn vi(v: &Value, key: &str, def: i64) -> i64 {
+    match v.get(key) {
+        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|x| x as i64)).unwrap_or(def),
+        Some(Value::String(s)) => s.parse::<i64>().unwrap_or(def),
+        _ => def,
+    }
 }
 
 fn main() {
@@ -214,7 +349,8 @@ fn run(runtime_dir: PathBuf, config_path: PathBuf) {
         }
     };
     rt.block_on(async move {
-        let tray_path = runtime_dir.join("tray.json");
+        let tray_path = runtime_dir.join("data-tray.json");
+        let frontend_path = frontend_config_path();
         let client = match system_tray::client::Client::new().await {
             Ok(c) => c,
             Err(e) => {
@@ -223,7 +359,7 @@ fn run(runtime_dir: PathBuf, config_path: PathBuf) {
                     &runtime_dir,
                     fs::Permissions::from_mode(0o700),
                 );
-                let _ = write_atomic(&tray_path, &empty_file());
+                let _ = write_atomic(&tray_path, &empty_view(now_ms()));
                 return;
             }
         };
@@ -242,10 +378,14 @@ fn run(runtime_dir: PathBuf, config_path: PathBuf) {
                     .map(|(dest, (item, _menu))| (dest.clone(), item.clone()))
                     .collect()
             };
-            let (key, json) = renderer.render_items(&snapshot, now_ms());
+            let frontend_cfg: Value = read_file_limited(&frontend_path, 2 * 1024 * 1024)
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(Value::Null);
+            let (items_key, json) = renderer.render_items(&snapshot, now_ms(), &frontend_cfg);
+            let key = format!("{items_key}|{frontend_cfg}");
             if key != last_key {
                 if let Err(e) = write_atomic(&tray_path, &json) {
-                    log(&format!("write tray.json failed: {e}"));
+                    log(&format!("write data-tray.json failed: {e}"));
                 } else {
                     last_key = key;
                 }

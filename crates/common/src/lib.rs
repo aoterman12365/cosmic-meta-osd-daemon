@@ -1,3 +1,4 @@
+pub mod color;
 pub mod config;
 pub mod icons;
 pub mod json_util;

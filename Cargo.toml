@@ -5,10 +5,7 @@ members = [
   "crates/system",
   "crates/tray",
   "crates/workspaces",
-  "crates/bar",
-  "crates/topbars",
   "crates/media",
-  "crates/osd",
 ]
 
 [workspace.package]

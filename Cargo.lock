@@ -577,17 +577,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "meta-shell-bar"
-version = "0.4.0"
-dependencies = [
- "libc",
- "meta-shell-common",
- "meta-shell-system",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "meta-shell-common"
 version = "0.4.0"
 dependencies = [
@@ -611,32 +600,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "meta-shell-osd"
-version = "0.4.0"
-dependencies = [
- "libc",
- "meta-shell-common",
- "meta-shell-system",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "meta-shell-system"
 version = "0.4.0"
 dependencies = [
- "meta-shell-common",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "meta-shell-topbars"
-version = "0.4.0"
-dependencies = [
  "libc",
  "meta-shell-common",
- "meta-shell-system",
  "serde",
  "serde_json",
 ]

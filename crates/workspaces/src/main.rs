@@ -1,5 +1,6 @@
 mod providers;
 mod protocols;
+mod view;
 
 pub use meta_shell_common::json_util;
 pub use meta_shell_common::state;
@@ -7,8 +8,8 @@ pub use meta_shell_common::state;
 use meta_shell_common::config::{load_config, BackendConfig};
 use meta_shell_common::icons::IconResolver;
 use meta_shell_common::runtime::{
-    config_path, ensure_runtime_dir, file_stat, log, now_ms, now_ms_u64, verbose, write_atomic,
-    FileStat,
+    config_path, ensure_runtime_dir, file_stat, frontend_config_path, log, now_ms, now_ms_u64,
+    read_file_limited, verbose, write_atomic, FileStat,
 };
 use meta_shell_common::state::{Snapshot, WorkspaceInfo};
 use providers::{select_provider, Provider, WorkspaceModel};
@@ -233,6 +234,7 @@ struct Daemon {
     seq: i64,
     last_state_write_ms: i64,
     last_icons_json: Option<String>,
+    last_widget_json: Option<String>,
     rescan_at: i64,
     icon_retry_at: i64,
     config_check_at: i64,
@@ -364,6 +366,42 @@ impl Daemon {
                 self.last_icons_json = Some(json);
             }
         }
+        self.write_widgets_if_changed();
+    }
+
+    fn write_widgets_if_changed(&mut self) {
+        let frontend = read_file_limited(&frontend_config_path(), 2 * 1024 * 1024)
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let workspaces = materialized_workspaces(
+            &self.snapshot,
+            self.icon_resolver.config(),
+            self.provider.workspace_model(),
+        );
+        let icons_json = self.icon_resolver.json();
+        let mut value = view::build(&frontend, &workspaces, &icons_json, now_ms());
+        let key = {
+            let mut copy = value.clone();
+            if let Some(obj) = copy.as_object_mut() {
+                obj.remove("updated_ms");
+            }
+            copy.to_string()
+        };
+        if self.last_widget_json.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("updated_ms".into(), serde_json::json!(now_ms()));
+        }
+        let Ok(text) = serde_json::to_string(&value) else {
+            return;
+        };
+        let path = self.state_path.with_file_name("data-workspaces.json");
+        if let Err(e) = write_atomic(&path, &text) {
+            log(&format!("write data-workspaces.json failed: {e}"));
+        } else {
+            self.last_widget_json = Some(key);
+        }
     }
 
     fn state_key(&self) -> String {
@@ -398,6 +436,7 @@ impl Daemon {
         self.last_state_key = key;
         self.state_written = true;
         self.last_state_write_ms = now_ms();
+        self.write_widgets_if_changed();
     }
 
     fn fetch_and_apply(&mut self) {
@@ -529,6 +568,7 @@ impl Daemon {
             let now = now_ms();
             if now >= self.config_check_at {
                 self.check_config(false);
+                self.write_widgets_if_changed();
                 self.config_check_at = now + 1000;
             }
             if now >= self.rescan_at {
@@ -705,6 +745,7 @@ fn main() {
         seq: 0,
         last_state_write_ms: 0,
         last_icons_json: None,
+        last_widget_json: None,
         rescan_at: 0,
         icon_retry_at: 0,
         config_check_at: 0,
