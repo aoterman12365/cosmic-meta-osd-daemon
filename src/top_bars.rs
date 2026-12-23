@@ -11,8 +11,6 @@ struct BarOut {
     length: f32,
     width: f32,
     color: String,
-    dot_left_color: String,
-    dot_right_color: String,
     progress: f32,
 }
 
@@ -25,6 +23,7 @@ struct BarsOut {
     margin_top: f32,
     track_opacity: f32,
     dot_radius: f32,
+    dot_colors: Vec<String>,
     items: Vec<BarOut>,
 }
 
@@ -103,16 +102,6 @@ impl TopBars {
                         .and_then(|v| v.as_str())
                         .unwrap_or(default_color(metric))
                         .to_string();
-                    let dot_left_color = item
-                        .get("dot_left_color")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&color)
-                        .to_string();
-                    let dot_right_color = item
-                        .get("dot_right_color")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&color)
-                        .to_string();
                     items.push(BarOut {
                         id: item
                             .get("id")
@@ -122,18 +111,39 @@ impl TopBars {
                         length,
                         width,
                         color,
-                        dot_left_color,
-                        dot_right_color,
                         progress,
                     });
                 }
             }
         }
+        let mut dot_colors: Vec<String> = Vec::new();
+        if let Some(arr) = cfg.get("dot_colors").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Some(s) = v.as_str() {
+                    dot_colors.push(s.to_string());
+                }
+            }
+        }
+        if dot_colors.len() < items.len() + 1 {
+            let mut derived = Vec::new();
+            if !items.is_empty() {
+                derived.push(items[0].color.clone());
+                for i in 1..items.len() {
+                    derived.push(items[i].color.clone());
+                }
+                derived.push(items[items.len() - 1].color.clone());
+            }
+            for i in dot_colors.len()..derived.len() {
+                dot_colors.push(derived[i].clone());
+            }
+        }
+        dot_colors.truncate(items.len() + 1);
         let key = serde_json::to_string(&(
             gap.to_bits(),
             margin_top.to_bits(),
             track_opacity.to_bits(),
             dot_radius.to_bits(),
+            &dot_colors,
             &items,
         ))
         .unwrap_or_default();
@@ -149,6 +159,7 @@ impl TopBars {
             margin_top,
             track_opacity,
             dot_radius,
+            dot_colors,
             items,
         };
         let text = serde_json::to_string(&out).map_err(|e| e.to_string())?;
@@ -279,7 +290,10 @@ mod tests {
         assert!((items[3]["progress"].as_f64().unwrap() - 0.5).abs() < 1e-6);
         assert_eq!(v["gap"].as_f64().unwrap(), 4.0);
         assert_eq!(v["dot_radius"].as_f64().unwrap(), 3.0);
-        assert_eq!(items[0]["dot_left_color"].as_str().unwrap(), "#112233");
+        let dots = v["dot_colors"].as_array().unwrap();
+        assert_eq!(dots.len(), 5);
+        assert_eq!(dots[0].as_str().unwrap(), "#112233");
+        assert_eq!(dots[4].as_str().unwrap(), "#aabbcc");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
