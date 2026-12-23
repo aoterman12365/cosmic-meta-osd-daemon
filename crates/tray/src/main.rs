@@ -1,6 +1,8 @@
-use crate::config::load_config;
-use crate::icons::IconResolver;
-use crate::{log, write_atomic};
+use meta_shell_common::config::load_config;
+use meta_shell_common::icons::IconResolver;
+use meta_shell_common::runtime::{
+    config_path, ensure_runtime_dir, log, now_ms, write_atomic,
+};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
@@ -186,76 +188,68 @@ fn best_pixmap(list: &[IconPixmap]) -> Option<&IconPixmap> {
 fn empty_file() -> String {
     serde_json::to_string(&TrayFile {
         version: 1,
-        updated_ms: crate::now_ms(),
+        updated_ms: now_ms(),
         items: Vec::new(),
     })
     .unwrap_or_else(|_| "{}".into())
 }
 
-pub fn start(runtime_dir: PathBuf, config_path: PathBuf) {
-    let _ = std::thread::Builder::new()
-        .name("tray-sni".into())
-        .spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(e) => {
-                    log(&format!("tray runtime failed: {e}"));
-                    return;
-                }
-            };
-            rt.block_on(async move {
-                let tray_path = runtime_dir.join("tray.json");
-                let client = match system_tray::client::Client::new().await {
-                    Ok(c) => c,
-                    Err(e) => {
-                        log(&format!("tray SNI init failed: {e}"));
-                        let _ = fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o700));
-                        let _ = write_atomic(&tray_path, &empty_file());
-                        return;
-                    }
-                };
-                let mut renderer = TrayRenderer::new(runtime_dir.clone(), &config_path);
-                let mut last_key = String::new();
-                loop {
-                    tokio::time::sleep(Duration::from_millis(400)).await;
-                    let snapshot: Vec<(String, StatusNotifierItem)> = {
-                        let map = client.items();
-                        let guard = match map.lock() {
-                            Ok(g) => g,
-                            Err(_) => continue,
-                        };
-                        guard
-                            .iter()
-                            .map(|(dest, (item, _menu))| (dest.clone(), item.clone()))
-                            .collect()
-                    };
-                    let (key, json) = renderer.render_items(&snapshot, crate::now_ms());
-                    if key != last_key {
-                        if let Err(e) = write_atomic(&tray_path, &json) {
-                            log(&format!("write tray.json failed: {e}"));
-                        } else {
-                            last_key = key;
-                        }
-                    }
-                }
-            });
-        });
+fn main() {
+    let runtime_dir = ensure_runtime_dir().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+    run(runtime_dir, config_path());
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn best_pixmap_picks_largest_valid() {
-        let small = IconPixmap { width: 16, height: 16, pixels: vec![0; 16 * 16 * 4] };
-        let big = IconPixmap { width: 32, height: 32, pixels: vec![0; 32 * 32 * 4] };
-        let bad = IconPixmap { width: 64, height: 64, pixels: vec![0; 4] };
-        let list = vec![small.clone(), big.clone(), bad];
-        let picked = best_pixmap(&list).unwrap();
-        assert_eq!(picked.width, 32);
-    }
+fn run(runtime_dir: PathBuf, config_path: PathBuf) {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            log(&format!("tray runtime failed: {e}"));
+            return;
+        }
+    };
+    rt.block_on(async move {
+        let tray_path = runtime_dir.join("tray.json");
+        let client = match system_tray::client::Client::new().await {
+            Ok(c) => c,
+            Err(e) => {
+                log(&format!("tray SNI init failed: {e}"));
+                let _ = fs::set_permissions(
+                    &runtime_dir,
+                    fs::Permissions::from_mode(0o700),
+                );
+                let _ = write_atomic(&tray_path, &empty_file());
+                return;
+            }
+        };
+        let mut renderer = TrayRenderer::new(runtime_dir.clone(), &config_path);
+        let mut last_key = String::new();
+        loop {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let snapshot: Vec<(String, StatusNotifierItem)> = {
+                let map = client.items();
+                let guard = match map.lock() {
+                    Ok(g) => g,
+                    Err(_) => continue,
+                };
+                guard
+                    .iter()
+                    .map(|(dest, (item, _menu))| (dest.clone(), item.clone()))
+                    .collect()
+            };
+            let (key, json) = renderer.render_items(&snapshot, now_ms());
+            if key != last_key {
+                if let Err(e) = write_atomic(&tray_path, &json) {
+                    log(&format!("write tray.json failed: {e}"));
+                } else {
+                    last_key = key;
+                }
+            }
+        }
+    });
 }

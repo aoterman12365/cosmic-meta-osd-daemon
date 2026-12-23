@@ -440,7 +440,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "meta-shell-daemon"
+name = "meta-shell-bar"
+version = "0.4.0"
+dependencies = [
+ "libc",
+ "meta-shell-common",
+ "meta-shell-system",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "meta-shell-common"
 version = "0.4.0"
 dependencies = [
  "image",
@@ -448,9 +459,48 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
- "system-tray",
  "tiny-skia",
+]
+
+[[package]]
+name = "meta-shell-system"
+version = "0.4.0"
+dependencies = [
+ "meta-shell-common",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "meta-shell-topbars"
+version = "0.4.0"
+dependencies = [
+ "meta-shell-common",
+ "meta-shell-system",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "meta-shell-tray"
+version = "0.4.0"
+dependencies = [
+ "image",
+ "meta-shell-common",
+ "serde",
+ "serde_json",
+ "system-tray",
  "tokio",
+]
+
+[[package]]
+name = "meta-shell-workspaces"
+version = "0.4.0"
+dependencies = [
+ "libc",
+ "meta-shell-common",
+ "serde",
+ "serde_json",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",

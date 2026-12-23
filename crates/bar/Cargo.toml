@@ -1,0 +1,16 @@
+[package]
+name = "meta-shell-bar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "meta-shell-bar"
+path = "src/main.rs"
+
+[dependencies]
+meta-shell-common.workspace = true
+meta-shell-system.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true

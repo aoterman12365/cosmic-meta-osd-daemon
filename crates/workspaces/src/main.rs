@@ -1,21 +1,17 @@
-#![allow(dead_code)]
-mod bar;
-mod config;
-mod tray;
-mod top_bars;
-mod icons;
-mod json_util;
-mod protocols;
 mod providers;
-mod state;
-mod system;
+mod protocols;
 
-use crate::config::{config_path, load_config, BackendConfig};
-use crate::icons::IconResolver;
-use crate::providers::{select_provider, Provider, WorkspaceModel};
-use crate::state::{Snapshot, WorkspaceInfo};
-use crate::system::SystemSampler;
-use std::collections::HashSet;
+pub use meta_shell_common::json_util;
+pub use meta_shell_common::state;
+
+use meta_shell_common::config::{load_config, BackendConfig};
+use meta_shell_common::icons::IconResolver;
+use meta_shell_common::runtime::{
+    config_path, ensure_runtime_dir, file_stat, log, now_ms, now_ms_u64, verbose, write_atomic,
+    FileStat,
+};
+use meta_shell_common::state::{Snapshot, WorkspaceInfo};
+use providers::{select_provider, Provider, WorkspaceModel};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -27,62 +23,6 @@ use std::path::{Path, PathBuf};
 const EV_KEY: u16 = 1;
 const KEY_LEFTMETA: u16 = 125;
 const KEY_RIGHTMETA: u16 = 126;
-
-fn verbose() -> bool {
-    std::env::args().any(|a| a == "-v" || a == "--verbose")
-}
-
-pub(crate) fn log(msg: &str) {
-    if verbose() {
-        eprintln!("meta-shell-daemon: {msg}");
-    }
-}
-
-fn now_ms() -> i64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe {
-        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
-    }
-    ts.tv_sec * 1000 + ts.tv_nsec / 1_000_000
-}
-
-fn now_ms_u64() -> u64 {
-    now_ms() as u64
-}
-
-fn runtime_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("META_SHELL_RUNTIME_DIR") {
-        if !p.is_empty() {
-            return PathBuf::from(p);
-        }
-    }
-    if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("meta-shell");
-        }
-    }
-    PathBuf::from(format!("/tmp/meta-shell-{}", unsafe { libc::getuid() }))
-}
-
-fn set_mode(path: &Path, mode: u32) {
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
-}
-
-pub(crate) fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(data.as_bytes())?;
-    f.write_all(b"\n")?;
-    f.sync_data().ok();
-    set_mode(&tmp, 0o600);
-    drop(f);
-    fs::rename(&tmp, path)
-}
 
 fn meta_held_any(inputs: &[InputDev]) -> bool {
     inputs.iter().any(|d| d.meta_mask != 0)
@@ -203,87 +143,6 @@ fn drain_wake_fd(fd: RawFd) {
     }
 }
 
-fn microphone_active() -> bool {
-    let Ok(out) = std::process::Command::new("pactl")
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .args(["list", "source-outputs"])
-        .output()
-    else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
-    }
-    let Ok(sources_out) = std::process::Command::new("pactl")
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .args(["list", "short", "sources"])
-        .output()
-    else {
-        return false;
-    };
-    let mut source_names: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
-    if sources_out.status.success() {
-        for line in String::from_utf8_lossy(&sources_out.stdout).lines() {
-            let mut it = line.split_whitespace();
-            let Some(idx) = it.next().and_then(|s| s.parse::<i64>().ok()) else { continue };
-            let Some(name) = it.next() else { continue };
-            source_names.insert(idx, name.to_string());
-        }
-    }
-    parse_source_outputs_active(
-        &String::from_utf8_lossy(&out.stdout),
-        &source_names,
-    )
-}
-
-fn parse_source_outputs_active(
-    text: &str,
-    source_names: &std::collections::HashMap<i64, String>,
-) -> bool {
-    for block in text.split("Source Output #").skip(1) {
-        let mut source_idx: Option<i64> = None;
-        let mut corked = false;
-        for line in block.lines() {
-            let line = line.trim();
-            if let Some(v) = line.strip_prefix("Source:") {
-                source_idx = v.trim().parse::<i64>().ok();
-            } else if let Some(v) = line.strip_prefix("Corked:") {
-                corked = v.trim().eq_ignore_ascii_case("yes");
-            }
-        }
-        if corked {
-            continue;
-        }
-        if let Some(idx) = source_idx {
-            if let Some(name) = source_names.get(&idx) {
-                let lower = name.to_ascii_lowercase();
-                if lower.ends_with(".monitor") || lower.contains(".monitor") {
-                    continue;
-                }
-            }
-        }
-        return true;
-    }
-    false
-}
-
-fn mako_notification_count() -> u32 {
-    let Ok(out) = std::process::Command::new("makoctl")
-        .args(["list", "-j"])
-        .output()
-    else {
-        return 0;
-    };
-    if !out.status.success() {
-        return 0;
-    }
-    serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout)
-        .map(|v| v.len() as u32)
-        .unwrap_or(0)
-}
-
 fn workspace_slot_matches(ws: &WorkspaceInfo, slot: &str) -> bool {
     if ws.name == slot {
         return true;
@@ -357,6 +216,7 @@ fn materialized_workspaces(
     out
 }
 
+
 struct Daemon {
     provider: Box<dyn Provider>,
     provider_wake: Option<RawFd>,
@@ -373,66 +233,32 @@ struct Daemon {
     seq: i64,
     last_state_write_ms: i64,
     last_icons_json: Option<String>,
-    system_path: PathBuf,
-    system_sampler: SystemSampler,
-    system_check_at: i64,
-    interests: Option<HashSet<String>>,
-    refresh_at: Option<i64>,
     rescan_at: i64,
     icon_retry_at: i64,
     config_check_at: i64,
+    refresh_at: Option<i64>,
     inputs: Vec<InputDev>,
     control: Option<UnixListener>,
-    bar_content: bar::BarContent,
-    bar_content_cfg: serde_json::Value,
-    bar_items_path: PathBuf,
-    last_bar_items_json: Option<String>,
-    bar_seq: i64,
-    bar_dirty: bool,
-    bar_tick_at: i64,
-    notifications_check_at: i64,
-    microphone_check_at: i64,
-    last_system: Option<system::SystemSnapshot>,
-    top_bars: top_bars::TopBars,
-    top_bars_cfg: serde_json::Value,
-    top_bars_path: PathBuf,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ConfigStat {
-    ino: u64,
-    size: u64,
-    mtime: i64,
-    mtime_ns: i64,
-}
-
-fn config_stat(path: &Path) -> Option<ConfigStat> {
-    use std::os::unix::fs::MetadataExt;
-    let md = fs::metadata(path).ok()?;
-    Some(ConfigStat {
-        ino: md.ino(),
-        size: md.size(),
-        mtime: md.mtime(),
-        mtime_ns: md.mtime_nsec(),
-    })
-}
+type ConfigStat = FileStat;
 
 fn setup_control(runtime: &Path, verbose: bool) -> Option<UnixListener> {
-    let path = runtime.join("control.sock");
+    let path = runtime.join("workspaces.sock");
     let _ = fs::remove_file(&path);
     match UnixListener::bind(&path) {
         Ok(listener) => {
             let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
             if let Err(e) = listener.set_nonblocking(true) {
                 if verbose {
-                    eprintln!("meta-shell-daemon: control nonblocking failed: {e}");
+                    eprintln!("meta-shell-workspaces: control nonblocking failed: {e}");
                 }
             }
             Some(listener)
         }
         Err(e) => {
             if verbose {
-                eprintln!("meta-shell-daemon: control socket failed: {e}");
+                eprintln!("meta-shell-workspaces: control socket failed: {e}");
             }
             None
         }
@@ -493,23 +319,6 @@ impl Daemon {
                 self.fetch_and_apply();
                 self.write_state(false);
             }
-            "set_interests" => {
-                let mut next = HashSet::new();
-                if let Some(arr) = v.get("metrics").and_then(|x| x.as_array()) {
-                    for item in arr {
-                        if let Some(s) = item.as_str() {
-                            if matches!(s, "battery" | "temperature" | "cpu" | "memory" | "network" | "volume") {
-                                next.insert(s.to_string());
-                            }
-                        }
-                    }
-                }
-                let changed = self.interests.as_ref() != Some(&next);
-                self.interests = Some(next);
-                if changed {
-                    self.write_system();
-                }
-            }
             "focus_window" => {
                 let id = crate::json_util::j_str(&v, "id").unwrap_or("").to_string();
                 match self.provider.focus_window(&id) {
@@ -519,17 +328,6 @@ impl Daemon {
                         self.write_state(false);
                     }
                     Err(e) => log(&format!("control: focus window failed: {e}")),
-                }
-            }
-            "trigger_alert" => {
-                let widget = crate::json_util::j_str(&v, "widget")
-                    .or_else(|| crate::json_util::j_str(&v, "name"))
-                    .unwrap_or("")
-                    .to_string();
-                if self.bar_content.trigger(&self.bar_content_cfg, &widget) {
-                    log(&format!("control: trigger alert widget={widget}"));
-                    self.bar_dirty = true;
-                    self.write_bar_items();
                 }
             }
             "activate_workspace" => {
@@ -608,7 +406,6 @@ impl Daemon {
                 self.snapshot = snap;
                 self.snapshot_valid = true;
                 self.ensure_icons();
-                self.bar_dirty = true;
             }
             Err(e) => log(&format!("fetch failed: {e}")),
         }
@@ -691,33 +488,16 @@ impl Daemon {
     }
 
     fn check_config(&mut self, force: bool) {
-        let st = config_stat(&self.config_path);
+        let st = file_stat(&self.config_path);
         if !force && st == self.last_config_stat {
             return;
         }
         self.last_config_stat = st;
         let cfg: BackendConfig = load_config(&self.config_path);
-        let new_bc = cfg.bar_content.clone();
-        let bc_changed = new_bc != self.bar_content_cfg;
-        let new_tb = cfg.top_bars.clone();
-        let tb_changed = new_tb != self.top_bars_cfg;
         let changed = self.icon_resolver.configure(cfg);
-        if bc_changed {
-            self.bar_content_cfg = new_bc;
-            self.bar_dirty = true;
-            self.notifications_check_at = 0;
-            self.microphone_check_at = 0;
-        }
-        if tb_changed {
-            self.top_bars_cfg = new_tb;
-            self.top_bars.configure(self.top_bars_cfg.clone());
-            if let Some(sys) = self.last_system.clone() {
-                self.write_top_bars(&sys);
-            }
-        }
-        if verbose() || changed || bc_changed {
+        if verbose() || changed {
             log(&format!(
-                "backend config: icon_px={} theme={} changed={}",
+                "workspace config: icon_px={} theme={} changed={}",
                 self.icon_resolver.config().icon_px,
                 if self.icon_resolver.config().icon_theme.is_empty() {
                     "(auto)"
@@ -727,101 +507,11 @@ impl Daemon {
                 changed
             ));
         }
-        if changed || bc_changed {
+        if changed {
             self.ensure_icons();
             self.write_icons_if_changed();
             self.write_state(false);
-            if bc_changed {
-                self.write_bar_items();
-            }
         }
-    }
-
-    fn write_system(&mut self) {
-        let bar_metrics = if crate::json_util::j_bool(&self.bar_content_cfg, "enabled", true) {
-            bar::BarContent::needed_metrics(&self.bar_content_cfg)
-        } else {
-            std::collections::HashSet::new()
-        };
-        let mut top_metrics = top_bars::TopBars::needed_metrics(&self.top_bars_cfg);
-        top_metrics.extend(bar_metrics);
-        let merged: Option<HashSet<String>> = match &self.interests {
-            None => None,
-            Some(front) => Some(front.union(&top_metrics).cloned().collect()),
-        };
-        if let Some(set) = &merged {
-            if set.is_empty() {
-                return;
-            }
-        }
-        let snap = self.system_sampler.sample(now_ms(), merged.as_ref());
-        self.last_system = Some(snap.clone());
-        self.bar_dirty = true;
-        self.write_top_bars(&snap);
-        let Ok(text) = serde_json::to_string(&snap) else {
-            return;
-        };
-        if let Err(e) = write_atomic(&self.system_path, &text) {
-            log(&format!("write system.json failed: {e}"));
-        }
-    }
-
-    fn write_top_bars(&mut self, sys: &system::SystemSnapshot) {
-        if let Err(e) = self.top_bars.write_if_changed(&self.top_bars_path, sys, now_ms()) {
-            log(&format!("write top-bars.json failed: {e}"));
-        }
-    }
-
-    fn poll_microphone(&mut self) {
-        let active = if bar::BarContent::needs_microphone(&self.bar_content_cfg) {
-            microphone_active()
-        } else {
-            false
-        };
-        if self.bar_content.set_microphone_active(active) {
-            self.bar_dirty = true;
-        }
-    }
-
-    fn poll_notifications(&mut self) {
-        let count = if bar::BarContent::needs_notifications(&self.bar_content_cfg) {
-            mako_notification_count()
-        } else {
-            0
-        };
-        if self.bar_content.set_notifications_count(count) {
-            self.bar_dirty = true;
-        }
-    }
-
-    fn write_bar_items(&mut self) {
-        let Some(sys) = self.last_system.clone() else {
-            return;
-        };
-        let items = self
-            .bar_content
-            .collect(&self.bar_content_cfg, &sys, &self.snapshot, now_ms());
-        let Ok(items_key) = serde_json::to_string(&items) else {
-            return;
-        };
-        if self.last_bar_items_json.as_deref() == Some(items_key.as_str()) {
-            return;
-        }
-        self.bar_seq += 1;
-        let value = serde_json::json!({
-            "version": 1,
-            "seq": self.bar_seq,
-            "updated_ms": now_ms(),
-            "items": items,
-        });
-        let Ok(text) = serde_json::to_string(&value) else {
-            return;
-        };
-        if let Err(e) = write_atomic(&self.bar_items_path, &text) {
-            log(&format!("write bar-items.json failed: {e}"));
-            return;
-        }
-        self.last_bar_items_json = Some(items_key);
     }
 
     fn run(&mut self) {
@@ -829,44 +519,14 @@ impl Daemon {
         self.rescan_at = now_ms() + 2000;
         self.icon_retry_at = now_ms() + 10_000;
         self.config_check_at = now_ms() + 1000;
-        self.system_check_at = now_ms() + self.icon_resolver.config().system_poll_ms as i64;
         self.check_config(true);
         self.ensure_icons();
         self.write_icons_if_changed();
         self.fetch_and_apply();
         self.write_state(false);
-        self.write_system();
-        self.poll_notifications();
-        self.poll_microphone();
-        self.write_bar_items();
-        self.bar_dirty = false;
-        self.bar_tick_at = now_ms() + 1000;
-        self.notifications_check_at = now_ms() + 1000;
-        self.microphone_check_at = now_ms() + 1000;
 
         loop {
             let now = now_ms();
-            if now >= self.bar_tick_at {
-                self.bar_dirty = true;
-                self.bar_tick_at = now + 1000;
-            }
-            if now >= self.notifications_check_at {
-                self.poll_notifications();
-                self.notifications_check_at = now + 1000;
-            }
-            if now >= self.microphone_check_at {
-                self.poll_microphone();
-                self.microphone_check_at = now + 1000;
-            }
-            if self.bar_dirty {
-                self.write_bar_items();
-                self.bar_dirty = false;
-            }
-            if now >= self.system_check_at {
-                self.write_system();
-                let interval = self.icon_resolver.config().system_poll_ms as i64;
-                self.system_check_at = now + interval.max(500);
-            }
             if now >= self.config_check_at {
                 self.check_config(false);
                 self.config_check_at = now + 1000;
@@ -921,11 +581,7 @@ impl Daemon {
             let mut next = self
                 .rescan_at
                 .min(self.icon_retry_at)
-                .min(self.config_check_at)
-                .min(self.system_check_at)
-                .min(self.bar_tick_at)
-                .min(self.notifications_check_at)
-                .min(self.microphone_check_at);
+                .min(self.config_check_at);
             if self.meta_held {
                 if let Some(t) = self.refresh_at {
                     next = next.min(t);
@@ -975,7 +631,6 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut forced: Option<String> = None;
     let mut dump = false;
-    let mut dump_system = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -987,28 +642,16 @@ fn main() {
                 dump = true;
                 i += 1;
             }
-            "--dump-system" => {
-                dump_system = true;
-                i += 1;
-            }
             "-v" | "--verbose" => i += 1,
             _ => {
-                eprintln!(
-                    "usage: meta-shell-daemon [--provider NAME] [--dump] [--dump-system] [-v]"
-                );
+                eprintln!("usage: meta-shell-workspaces [--provider NAME] [--dump] [-v]");
                 std::process::exit(2);
             }
         }
     }
-    if dump_system {
-        let mut sampler = SystemSampler::new();
-        let snap = sampler.sample(now_ms(), None);
-        println!("{}", serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into()));
-        return;
-    }
     let Some(mut provider) = select_provider(forced.as_deref()) else {
         if verbose() {
-            eprintln!("meta-shell-daemon: no supported compositor provider found");
+            eprintln!("meta-shell-workspaces: no supported compositor provider found");
         }
         if dump {
             std::process::exit(1);
@@ -1035,17 +678,12 @@ fn main() {
         }
     }
 
-    let runtime = runtime_dir();
-    if let Err(e) = fs::create_dir_all(&runtime) {
-        eprintln!("cannot create {}: {e}", runtime.display());
+    let runtime = ensure_runtime_dir().unwrap_or_else(|e| {
+        eprintln!("{e}");
         std::process::exit(1);
-    }
-    set_mode(&runtime, 0o700);
+    });
     let state_path = runtime.join("state.json");
     let icons_path = runtime.join("icons.json");
-    let system_path = runtime.join("system.json");
-    let bar_items_path = runtime.join("bar-items.json");
-    let top_bars_path = runtime.join("top-bars.json");
     let cfg_path = config_path();
     let cfg = load_config(&cfg_path);
     let icon_resolver = IconResolver::new(&runtime, cfg);
@@ -1067,29 +705,12 @@ fn main() {
         seq: 0,
         last_state_write_ms: 0,
         last_icons_json: None,
-        system_path,
-        system_sampler: SystemSampler::new(),
-        system_check_at: 0,
-        interests: None,
-        refresh_at: None,
         rescan_at: 0,
         icon_retry_at: 0,
         config_check_at: 0,
+        refresh_at: None,
         inputs: Vec::new(),
         control,
-        bar_content: bar::BarContent::new(),
-        bar_content_cfg: serde_json::Value::Null,
-        bar_items_path,
-        last_bar_items_json: None,
-        bar_seq: 0,
-        bar_dirty: false,
-        bar_tick_at: 0,
-        notifications_check_at: 0,
-        microphone_check_at: 0,
-        last_system: None,
-        top_bars: top_bars::TopBars::new(),
-        top_bars_cfg: serde_json::Value::Null,
-        top_bars_path,
     };
     log(&format!(
         "provider={} runtime={} config={}",
@@ -1097,7 +718,6 @@ fn main() {
         runtime.display(),
         daemon.config_path.display()
     ));
-    tray::start(runtime.clone(), daemon.config_path.clone());
     daemon.run();
 }
 
@@ -1153,20 +773,6 @@ mod workspace_tests {
         assert_eq!(out[1].id, 2);
         assert_eq!(out[2].id, -1_000_002);
         assert!(out[2].windows.is_empty());
-    }
-
-    #[test]
-    fn microphone_parser_ignores_monitor_and_corked() {
-        let map = std::collections::HashMap::from([
-            (10i64, "alsa_output.pci.monitor".to_string()),
-            (11i64, "alsa_input.pci.mic".to_string()),
-        ]);
-        let monitor = "Source Output #1\n\tSource: 10\n\tCorked: no\n";
-        assert!(!parse_source_outputs_active(monitor, &map));
-        let mic = "Source Output #1\n\tSource: 11\n\tCorked: no\n";
-        assert!(parse_source_outputs_active(mic, &map));
-        let corked = "Source Output #1\n\tSource: 11\n\tCorked: yes\n";
-        assert!(!parse_source_outputs_active(corked, &map));
     }
 
     #[test]

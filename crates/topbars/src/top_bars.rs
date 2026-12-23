@@ -1,8 +1,7 @@
-use crate::system::SystemSnapshot;
-use crate::{write_atomic};
+use meta_shell_common::runtime::write_atomic;
+use meta_shell_system::SystemSnapshot;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Clone, Debug, Serialize)]
@@ -44,24 +43,6 @@ impl TopBars {
 
     pub fn configure(&mut self, cfg: Value) {
         self.cfg = cfg;
-    }
-
-    pub fn needed_metrics(cfg: &Value) -> HashSet<String> {
-        let mut out = HashSet::new();
-        if !enabled(cfg) {
-            return out;
-        }
-        if let Some(arr) = cfg.get("items").and_then(|v| v.as_array()) {
-            for item in arr {
-                if let Some(metric) = item.get("metric").and_then(|v| v.as_str()) {
-                    let m = normalize_metric(metric);
-                    if matches!(m, "cpu" | "memory" | "battery" | "temperature") {
-                        out.insert(m.to_string());
-                    }
-                }
-            }
-        }
-        out
     }
 
     pub fn write_if_changed(
@@ -236,7 +217,7 @@ fn val_bool(cfg: &Value, key: &str, def: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::{BatteryInfo, CpuInfo, MemoryInfo, NetworkInfo, TemperatureInfo, VolumeInfo};
+    use meta_shell_system::{BatteryInfo, CpuInfo, MemoryInfo, NetworkInfo, TemperatureInfo, VolumeInfo};
 
     #[test]
     fn progress_mapping_uses_deadzone() {
@@ -273,7 +254,6 @@ mod tests {
                 {"metric":"temperature","length":120,"width":4,"color":"#aabbcc","low":50,"high":90}
             ]
         });
-        assert_eq!(TopBars::needed_metrics(&cfg).len(), 4);
         let mut tb = TopBars::new();
         tb.configure(cfg);
         let dir = std::env::temp_dir().join(format!("meta-shell-top-bars-test-{}", std::process::id()));

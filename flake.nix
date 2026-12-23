@@ -1,5 +1,5 @@
 {
-  description = "Workspace/icon/scratchpad state daemon for meta-shell with built-in Rust providers";
+  description = "Modular backend services for meta-shell";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -33,7 +33,7 @@
         {
           default = {
             type = "app";
-            program = "${pkg}/bin/meta-shell-daemon";
+            program = "${pkg}/bin/meta-shell-workspaces";
           };
         }
       );

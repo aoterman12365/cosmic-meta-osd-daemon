@@ -1,29 +1,29 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BatteryInfo {
     pub available: bool,
     pub percent: f32,
     pub status: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TemperatureInfo {
     pub available: bool,
     pub celsius: f32,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CpuInfo {
     pub available: bool,
     pub percent: f32,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MemoryInfo {
     pub available: bool,
     pub percent: f32,
@@ -31,7 +31,7 @@ pub struct MemoryInfo {
     pub total_gb: f32,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct NetworkInfo {
     pub available: bool,
     pub connected: bool,
@@ -41,14 +41,14 @@ pub struct NetworkInfo {
     pub tx_bps: f64,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct VolumeInfo {
     pub available: bool,
     pub percent: f32,
     pub muted: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemSnapshot {
     pub version: u32,
     pub updated_ms: i64,

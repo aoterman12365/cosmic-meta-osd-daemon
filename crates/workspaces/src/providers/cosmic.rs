@@ -24,6 +24,7 @@ use wayland_protocols::ext::workspace::v1::client::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 enum Kind {
     Normal,
     Scratchpad,

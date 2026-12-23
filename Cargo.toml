@@ -1,11 +1,20 @@
-[package]
-name = "meta-shell-daemon"
+[workspace]
+resolver = "2"
+members = [
+  "crates/common",
+  "crates/system",
+  "crates/tray",
+  "crates/workspaces",
+  "crates/bar",
+  "crates/topbars",
+]
+
+[workspace.package]
 version = "0.4.0"
 edition = "2021"
 license = "MIT"
-description = "Workspace/icon/scratchpad state daemon for meta-shell"
 
-[dependencies]
+[workspace.dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -18,6 +27,8 @@ tiny-skia = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 system-tray = "0.8"
 tokio = { version = "1", features = ["rt", "time"] }
+meta-shell-common = { path = "crates/common" }
+meta-shell-system = { path = "crates/system" }
 
 [profile.release]
 opt-level = 2

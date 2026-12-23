@@ -1,8 +1,8 @@
-use crate::state::Snapshot;
-use crate::system::SystemSnapshot;
+use meta_shell_common::state::Snapshot;
+use meta_shell_system::SystemSnapshot;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,6 +22,7 @@ pub struct BarItem {
     pub anchor_center: bool,
     pub beat: u64,
     pub visible: bool,
+    pub mask: Option<u64>,
 }
 
 struct TriggerState {
@@ -69,26 +70,6 @@ impl BarContent {
             notifications_count: 0,
             microphone_active: false,
         }
-    }
-
-    pub fn needed_metrics(cfg: &Value) -> HashSet<String> {
-        let mut out = HashSet::new();
-        let items = cfg.get("items");
-        for island in ["left", "center", "right"] {
-            if let Some(arr) = items.and_then(|i| i.get(island)).and_then(|v| v.as_array()) {
-                for v in arr {
-                    if let Some(name) = v.as_str() {
-                        let base = name.split(':').next().unwrap_or(name);
-                        if base == "flags" {
-                            out.insert("volume".to_string());
-                        } else if matches!(base, "battery" | "temperature" | "cpu" | "memory" | "network" | "volume") {
-                            out.insert(base.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        out
     }
 
     pub fn needs_notifications(cfg: &Value) -> bool {
@@ -441,6 +422,21 @@ impl BarContent {
         } else {
             configured_color
         };
+        let flags_mask = if name == "flags" {
+            let mut m = 0u64;
+            if self.microphone_active {
+                m |= 1;
+            }
+            if self.notifications_count > 0 {
+                m |= 2;
+            }
+            if sys.volume.available && !sys.volume.muted && sys.volume.percent > 0.0 {
+                m |= 4;
+            }
+            Some(m)
+        } else {
+            None
+        };
         let (text, color_out, align_out) = match name {
             "flags" => {
                 let mut mask = 0u32;
@@ -621,6 +617,7 @@ impl BarContent {
             anchor_center,
             beat,
             visible: true,
+            mask: flags_mask,
         })
     }
 }
@@ -801,8 +798,8 @@ fn default_cooldown(kind: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::Snapshot;
-    use crate::system::{BatteryInfo, CpuInfo, MemoryInfo, NetworkInfo, SystemSnapshot, TemperatureInfo, VolumeInfo};
+    use meta_shell_common::state::Snapshot;
+    use meta_shell_system::{BatteryInfo, CpuInfo, MemoryInfo, NetworkInfo, SystemSnapshot, TemperatureInfo, VolumeInfo};
     use serde_json::json;
 
     fn base_sys(updated_ms: i64) -> SystemSnapshot {
@@ -1001,7 +998,7 @@ mod tests {
         let mut sys = base_sys(5_000);
         sys.volume = VolumeInfo { available: true, percent: 40.0, muted: false };
         let snap = Snapshot::default();
-        let text = |bc: &mut BarContent, sys: &crate::system::SystemSnapshot| {
+        let text = |bc: &mut BarContent, sys: &meta_shell_system::SystemSnapshot| {
             let items = bc.collect(&cfg, sys, &snap, 5_000);
             let it = items.iter().find(|i| i.id == "flags").unwrap();
             it.text.clone()
@@ -1039,7 +1036,6 @@ mod tests {
         assert_eq!(it.text, "\u{2840}");
         assert!(BarContent::needs_microphone(&cfg));
         assert!(BarContent::needs_notifications(&cfg));
-        assert!(BarContent::needed_metrics(&cfg).contains("volume"));
     }
 
     #[test]
