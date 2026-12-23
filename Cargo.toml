@@ -7,6 +7,8 @@ members = [
   "crates/workspaces",
   "crates/bar",
   "crates/topbars",
+  "crates/media",
+  "crates/osd",
 ]
 
 [workspace.package]
@@ -29,6 +31,7 @@ system-tray = "0.8"
 tokio = { version = "1", features = ["rt", "time"] }
 meta-shell-common = { path = "crates/common" }
 meta-shell-system = { path = "crates/system" }
+zbus = { version = "5.11", default-features = false, features = ["async-io", "blocking-api"] }
 
 [profile.release]
 opt-level = 2

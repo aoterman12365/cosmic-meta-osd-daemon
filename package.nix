@@ -20,7 +20,9 @@ rustPlatform.buildRustPackage {
       meta-shell-system \
       meta-shell-tray \
       meta-shell-bar \
-      meta-shell-topbars
+      meta-shell-topbars \
+      meta-shell-media \
+      meta-shell-osd
     do
       for dir in target/release target/*/release; do
         if [ -x "$dir/$bin" ]; then

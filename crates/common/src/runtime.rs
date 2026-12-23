@@ -42,6 +42,23 @@ pub fn runtime_dir() -> PathBuf {
     PathBuf::from(format!("/tmp/meta-shell-{}", unsafe { libc::getuid() }))
 }
 
+pub fn frontend_config_path() -> PathBuf {
+    if let Ok(p) = std::env::var("META_SHELL_CONFIG") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("meta-shell/config.json");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".config/meta-shell/config.json");
+    }
+    PathBuf::from("/tmp/meta-shell/config.json")
+}
+
 pub fn config_path() -> PathBuf {
     if let Ok(p) = std::env::var("META_SHELL_BACKEND_CONFIG") {
         if !p.is_empty() {

@@ -15,7 +15,7 @@
 
 > 一组独立的 Rust 服务，零 `.so` 插件，通过原子写入的运行时文件通信：`workspaces`、`system`、`tray`、`bar`、`topbars`。
 
-[`meta-shell`](https://github.com/aoterman12365/meta-shell) 的后端服务，用 Rust 编写。原来的单进程大后端按职责拆分：`meta-shell-workspaces`（provider、evdev Meta、工作区/图标状态）、`meta-shell-system`（系统指标）、`meta-shell-tray`（SNI）、`meta-shell-bar`（声明式中心岛 UI 生成）、`meta-shell-topbars`（顶部进度条）。每个服务在 `$XDG_RUNTIME_DIR/meta-shell/` 下拥有自己的运行时文件。
+[`meta-shell`](https://github.com/aoterman12365/meta-shell) 的后端服务，用 Rust 编写。原来的单进程大后端按职责拆分：`meta-shell-workspaces`（provider、evdev Meta、工作区/图标状态）、`meta-shell-system`（系统指标）、`meta-shell-tray`（SNI）、`meta-shell-bar`（声明式中心岛 UI 生成）、`meta-shell-topbars`（顶部进度条）、`meta-shell-media`（MPRIS 元数据与封面路径）以及 `meta-shell-osd`（声明式 OSD UI 生成）。每个服务在 `$XDG_RUNTIME_DIR/meta-shell/` 下拥有自己的运行时文件。
 
 前端只读取生成的输出文件；其他面板、applet 或脚本也可以复用同一套状态文件。
 
@@ -64,7 +64,7 @@ inputs.meta-shell-daemon.url = "github:aoterman12365/meta-shell-daemon";
 # inputs.meta-shell-daemon.packages.${pkgs.system}.default
 ```
 
-该包安装五个二进制：`meta-shell-workspaces`、`meta-shell-system`、`meta-shell-tray`、`meta-shell-bar`、`meta-shell-topbars`。`meta-shell-workspaces` 保留 compositor provider、evdev Meta 监听和图标缓存；其他服务只读写自己的运行时文件。
+该包安装七个二进制：`meta-shell-workspaces`、`meta-shell-system`、`meta-shell-tray`、`meta-shell-bar`、`meta-shell-topbars`、`meta-shell-media`、`meta-shell-osd`。`meta-shell-workspaces` 保留 compositor provider、evdev Meta 监听和图标缓存；其他服务只读写自己的运行时文件。
 
 开发：
 
