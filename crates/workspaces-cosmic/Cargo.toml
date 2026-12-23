@@ -1,0 +1,20 @@
+[package]
+name = "meta-shell-workspaces-cosmic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "meta-shell-workspaces-cosmic"
+path = "src/main.rs"
+
+[dependencies]
+meta-shell-common.workspace = true
+meta-shell-workspaces-core.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wayland-client.workspace = true
+wayland-backend.workspace = true
+wayland-protocols.workspace = true
+wayland-scanner.workspace = true

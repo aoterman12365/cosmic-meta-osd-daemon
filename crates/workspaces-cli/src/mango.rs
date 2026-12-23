@@ -1,6 +1,6 @@
-use super::{ensure_socket_env, PResult, Provider};
-use crate::json_util::{j_arr, j_bool, j_i64, j_str};
-use crate::state::{Snapshot, WindowInfo, WorkspaceInfo};
+use meta_shell_workspaces_core::providers::{ensure_socket_env, PResult, Provider};
+use meta_shell_common::json_util::{j_arr, j_bool, j_i64, j_str};
+use meta_shell_common::state::{Snapshot, WindowInfo, WorkspaceInfo};
 use serde_json::Value;
 use std::process::Command;
 

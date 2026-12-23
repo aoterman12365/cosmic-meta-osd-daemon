@@ -1,9 +1,9 @@
-use super::{PResult, Provider};
+use meta_shell_workspaces_core::providers::{PResult, Provider};
 use crate::protocols::toplevel_info::v1::client::{
     zcosmic_toplevel_handle_v1, zcosmic_toplevel_info_v1,
 };
 use crate::protocols::toplevel_management::v1::client::zcosmic_toplevel_manager_v1;
-use crate::state::{Snapshot, WindowInfo, WorkspaceInfo};
+use meta_shell_common::state::{Snapshot, WindowInfo, WorkspaceInfo};
 use std::ffi::CString;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, RawFd};
 use std::sync::{Arc, Condvar, Mutex};

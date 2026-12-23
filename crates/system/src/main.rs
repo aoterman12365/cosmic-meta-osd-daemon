@@ -1,11 +1,7 @@
-mod topbars_view;
 mod view;
 
-use meta_shell_common::config::{load_config, BackendConfig};
-use meta_shell_common::runtime::{
-    config_path, ensure_runtime_dir, frontend_config_path, log, now_ms, read_file_limited,
-    write_atomic,
-};
+use meta_shell_common::config::load_config;
+use meta_shell_common::runtime::{config_path, ensure_runtime_dir, log, now_ms, write_atomic};
 use meta_shell_system::SystemSampler;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -27,11 +23,7 @@ fn main() {
     });
     let output_path = runtime.join("data-system.json");
     let cfg_path = config_path();
-    let frontend_path = frontend_config_path();
     let mut backend_cfg = load_config(&cfg_path);
-    let mut frontend_cfg: Value = read_file_limited(&frontend_path, 2 * 1024 * 1024)
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null);
 
     let mut sampler = SystemSampler::new();
     let mut snap = sampler.sample(now_ms(), None);
@@ -51,9 +43,6 @@ fn main() {
         let mut flags_changed = false;
         if now >= next_config {
             backend_cfg = load_config(&cfg_path);
-            frontend_cfg = read_file_limited(&frontend_path, 2 * 1024 * 1024)
-                .and_then(|t| serde_json::from_str(&t).ok())
-                .unwrap_or(Value::Null);
             next_config = now + 1000;
             dirty = true;
         }
@@ -63,9 +52,8 @@ fn main() {
             dirty = true;
         }
         if now >= next_flags {
-            let (need_notif, need_mic) = flag_needs(&backend_cfg);
-            let count = if need_notif { mako_notification_count() } else { 0 };
-            let active = if need_mic { microphone_active() } else { false };
+            let count = mako_notification_count();
+            let active = microphone_active();
             if count != flags.notifications || active != flags.microphone {
                 flags.notifications = count;
                 flags.microphone = active;
@@ -75,7 +63,7 @@ fn main() {
         }
         if dirty || flags_changed {
             let fresh = snap.updated_ms > 0 && (now - snap.updated_ms).abs() <= 5000;
-            let mut value = view::build(&frontend_cfg, &backend_cfg, &snap, fresh, &flags, now);
+            let mut value = view::build(&snap, fresh, &flags, now);
             let key = {
                 let mut copy = value.clone();
                 if let Some(obj) = copy.as_object_mut() {
@@ -100,35 +88,6 @@ fn main() {
         let wait = (wait_until - now_ms()).clamp(100, 1000);
         thread::sleep(Duration::from_millis(wait as u64));
     }
-}
-
-fn flag_needs(cfg: &BackendConfig) -> (bool, bool) {
-    let bc = &cfg.bar_content;
-    if !view::vb(bc, "enabled", true) {
-        return (false, false);
-    }
-    let mut flags = false;
-    let mut notifications = false;
-    for island in ["left", "center", "right"] {
-        if let Some(arr) = bc
-            .get("items")
-            .and_then(|i| i.get(island))
-            .and_then(|v| v.as_array())
-        {
-            for v in arr {
-                if let Some(name) = v.as_str() {
-                    let base = name.split(':').next().unwrap_or(name);
-                    if base == "flags" {
-                        flags = true;
-                    }
-                    if base == "notifications" {
-                        notifications = true;
-                    }
-                }
-            }
-        }
-    }
-    (notifications || flags, flags)
 }
 
 fn microphone_active() -> bool {

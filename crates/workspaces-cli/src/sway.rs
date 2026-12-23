@@ -1,6 +1,6 @@
-use super::{command_exists, ensure_socket_env, desktop_lower, PResult, Provider};
-use crate::json_util::{j_bool, j_i64, j_str};
-use crate::state::{Snapshot, WindowInfo, WorkspaceInfo};
+use meta_shell_workspaces_core::providers::{command_exists, ensure_socket_env, desktop_lower, PResult, Provider, WorkspaceModel};
+use meta_shell_common::json_util::{j_bool, j_i64, j_str};
+use meta_shell_common::state::{Snapshot, WindowInfo, WorkspaceInfo};
 use serde_json::Value;
 use std::process::Command;
 
@@ -162,8 +162,8 @@ impl Provider for SwayProvider {
         "sway"
     }
 
-    fn workspace_model(&self) -> crate::providers::WorkspaceModel {
-        crate::providers::WorkspaceModel::Static
+    fn workspace_model(&self) -> WorkspaceModel {
+        WorkspaceModel::Static
     }
 
     fn activate_workspace(&mut self, id: i64, name: &str) -> PResult<()> {

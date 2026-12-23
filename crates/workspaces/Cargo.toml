@@ -9,11 +9,4 @@ name = "meta-shell-workspaces"
 path = "src/main.rs"
 
 [dependencies]
-meta-shell-common.workspace = true
-libc.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-wayland-client.workspace = true
-wayland-backend.workspace = true
-wayland-protocols.workspace = true
-wayland-scanner.workspace = true
+meta-shell-workspaces-core.workspace = true

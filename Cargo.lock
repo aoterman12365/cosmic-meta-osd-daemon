@@ -625,8 +625,35 @@ dependencies = [
 name = "meta-shell-workspaces"
 version = "0.4.0"
 dependencies = [
+ "meta-shell-workspaces-core",
+]
+
+[[package]]
+name = "meta-shell-workspaces-cli"
+version = "0.4.0"
+dependencies = [
+ "meta-shell-common",
+ "meta-shell-workspaces-core",
+ "serde_json",
+]
+
+[[package]]
+name = "meta-shell-workspaces-core"
+version = "0.4.0"
+dependencies = [
  "libc",
  "meta-shell-common",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "meta-shell-workspaces-cosmic"
+version = "0.4.0"
+dependencies = [
+ "libc",
+ "meta-shell-common",
+ "meta-shell-workspaces-core",
  "serde",
  "serde_json",
  "wayland-backend",

@@ -17,6 +17,11 @@ rustPlatform.buildRustPackage {
     mkdir -p $out/bin
     for bin in \
       meta-shell-workspaces \
+      meta-shell-workspaces-niri \
+      meta-shell-workspaces-sway \
+      meta-shell-workspaces-hyprland \
+      meta-shell-workspaces-mango \
+      meta-shell-workspaces-cosmic \
       meta-shell-system \
       meta-shell-tray \
       meta-shell-media

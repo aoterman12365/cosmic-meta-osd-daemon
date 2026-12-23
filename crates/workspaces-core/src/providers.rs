@@ -1,10 +1,4 @@
-mod cosmic;
-mod hyprland;
-mod mango;
-mod niri;
-mod sway;
-
-use crate::state::Snapshot;
+use meta_shell_common::state::Snapshot;
 use std::os::fd::RawFd;
 
 pub type PResult<T> = Result<T, String>;
@@ -85,25 +79,7 @@ pub fn desktop_lower() -> String {
         .to_ascii_lowercase()
 }
 
-pub fn select_provider(forced: Option<&str>) -> Option<Box<dyn Provider>> {
-    let name = if let Some(f) = forced {
-        f.to_string()
-    } else if let Ok(f) = std::env::var("META_SHELL_PROVIDER") {
-        if !f.is_empty() { f } else { auto_name() }
-    } else {
-        auto_name()
-    };
-    match name.as_str() {
-        "cosmic" => cosmic::CosmicProvider::new().map(|p| Box::new(p) as Box<dyn Provider>),
-        "niri" => Some(Box::new(niri::NiriProvider)),
-        "sway" => Some(Box::new(sway::SwayProvider)),
-        "hyprland" => Some(Box::new(hyprland::HyprlandProvider)),
-        "mango" => Some(Box::new(mango::MangoProvider)),
-        _ => None,
-    }
-}
-
-fn auto_name() -> String {
+pub fn auto_provider_name() -> String {
     let d = desktop_lower();
     if d.contains("cosmic") {
         return "cosmic".into();
