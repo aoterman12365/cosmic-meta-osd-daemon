@@ -13,9 +13,9 @@
   <img src="docs/screenshot.png" alt="Frontend UI powered by meta-shell-daemon" width="880" />
 </p>
 
-> A small set of independent Rust services with atomic runtime files and zero `.so` plugins: `workspaces`, `system`, `tray`, `bar` and `topbars`.
+> A small set of independent Rust services with atomic runtime files and zero `.so` plugins: `workspaces`, `system`, `tray` and `media`.
 
-Rust backend services for [`meta-shell`](https://github.com/aoterman12365/meta-shell). The old monolith is split by responsibility: `meta-shell-workspaces` (providers, evdev Meta, workspace/icon state), `meta-shell-system` (system metrics), `meta-shell-tray` (SNI), `meta-shell-tray` and `meta-shell-media` (MPRIS view data and cover art paths). UI structure is compiled statically in the frontend template; backend services only publish dynamic view data. Each service owns its own runtime files under `$XDG_RUNTIME_DIR/meta-shell/`.
+Rust backend services for [`meta-shell`](https://github.com/aoterman12365/meta-shell). The old monolith is split by responsibility: `meta-shell-workspaces` (providers, evdev Meta, workspace/icon state), `meta-shell-system` (system metrics), `meta-shell-tray` (SNI) and `meta-shell-media` (MPRIS metadata, state and palette). UI structure is compiled statically in the frontend template; backend services only publish dynamic view data. Each service owns its own runtime files under `$XDG_RUNTIME_DIR/meta-shell/`.
 
 The frontend only reads the generated files; other panels, applets or scripts can reuse the same state files.
 
@@ -39,7 +39,7 @@ The frontend only reads the generated files; other panels, applets or scripts ca
 - ⚡ **Atomic updates** via `write(tmp) + rename()` for inotify consumers
 - 🔒 Directory permissions `0700`, file permissions `0600`
 - 💓 **Heartbeat & stale protection**: refreshes timestamps while Meta is held so the frontend hides stale OSDs
-- 📊 **System metrics sampling**: the dedicated `meta-shell-system` service samples battery, temperature, CPU, memory, network status/rate and volume into `system.json` on its own poll interval
+- 📊 **System metrics sampling**: the dedicated `meta-shell-system` service samples battery, temperature, CPU, memory, network status and volume into `data-system.json` on its own poll interval
 - 🖥 **Fullscreen state**: `state.json` exposes a `fullscreen` boolean (supported by the sway provider) for the frontend's optional `hide_on_fullscreen` bar setting; the bar stays visible by default
 - 🎛 **Config hot reload**: `backend.json` reloads within about a second
 
@@ -64,7 +64,7 @@ inputs.meta-shell-daemon.url = "github:aoterman12365/meta-shell-daemon";
 # inputs.meta-shell-daemon.packages.${pkgs.system}.default
 ```
 
-The package installs four binaries: `meta-shell-workspaces`, `meta-shell-system`, `meta-shell-tray` and `meta-shell-media`. `meta-shell-workspaces` keeps the compositor providers, evdev Meta monitoring and icon cache; the other services only consume/write their own runtime files.
+The package installs the `meta-shell-workspaces` launcher, per-compositor binaries (`meta-shell-workspaces-{niri,sway,hyprland,mango,cosmic}`), `meta-shell-system`, `meta-shell-tray` and `meta-shell-media`. Workspace providers are separate small programs; shared evdev/icon/state logic lives in `meta-shell-workspaces-core`.
 
 Development:
 
@@ -105,10 +105,10 @@ Files:
 - `state.json` — workspaces/windows (scratchpad is an extra workspace inside `workspaces`) + `meta_held` + `fullscreen` + `updated_ms`
 - `icons.json` — `app_id -> absolute PNG path` map plus icon metadata
 - `icons/icon-<hash>.png` — pre-rendered RGBA icons (hash includes `app_id|icon_path|icon_px` so theme/size changes never collide with stale cache)
-- `system.json` — system metrics: battery percent, temperature (°C), CPU percent, memory percent, network status/rate, volume
-- `tray.json` / `tray/icon-*.png` — StatusNotifierItem tray items and PNG icons (SNI watcher/host runs in a background thread)
-- `tray.json` + `tray/icon-*.png` — StatusNotifierItem tray items and rendered icons for the frontend tray widget
-- `bar-items.json` — complete generated bar items (`id`, `text`, font, color, slots, island/order, `beat`) owned by the backend; the frontend only reads and renders it. Content layout and alert thresholds live under `bar_content` in `backend.json`
+- `data-system.json` — semantic metrics, network state and flag booleans
+- `data-workspaces.json` — workspace/window list, icon paths and active bar label
+- `data-tray.json` / `tray/icon-*.png` — StatusNotifierItem items and rendered icons
+- `data-media.json` — media metadata, playback state, progress, cover path/palette and visualizer values
 - `control.sock` — frontend action channel: accepts `activate_workspace` / `focus_window` / `refresh` / `set_interests` / `trigger_alert` requests
 
 `state.json`:
@@ -179,7 +179,7 @@ In `workspaces[]`, `index` is a provider-independent 1-based workspace ordinal, 
 }
 ```
 
-`system.json`:
+`data-system.json` (metrics/network/flags subset):
 
 ```json
 {

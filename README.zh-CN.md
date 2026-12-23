@@ -13,9 +13,9 @@
   <img src="docs/screenshot.png" alt="meta-shell-daemon 驱动的前端效果" width="880" />
 </p>
 
-> 一组独立的 Rust 服务，零 `.so` 插件，通过原子写入的运行时文件通信：`workspaces`、`system`、`tray`、`bar`、`topbars`。
+> 一组独立的 Rust 服务，零 `.so` 插件，通过原子写入的运行时文件通信：`workspaces`、`system`、`tray`、`media`。
 
-[`meta-shell`](https://github.com/aoterman12365/meta-shell) 的后端服务，用 Rust 编写。原来的单进程大后端按职责拆分：`meta-shell-workspaces`（provider、evdev Meta、工作区/图标状态）、`meta-shell-system`（系统指标）、`meta-shell-tray`（SNI）、`meta-shell-tray` 与 `meta-shell-media`（MPRIS 视图数据与封面路径）。UI 结构在前端静态模板中编译，后端服务只发布动态视图数据。每个服务在 `$XDG_RUNTIME_DIR/meta-shell/` 下拥有自己的运行时文件。
+[`meta-shell`](https://github.com/aoterman12365/meta-shell) 的后端服务，用 Rust 编写。原来的单进程大后端按职责拆分：`meta-shell-workspaces`（provider、evdev Meta、工作区/图标状态）、`meta-shell-system`（系统指标）、`meta-shell-tray`（SNI）与 `meta-shell-media`（MPRIS 元数据、状态和取色）。UI 结构在前端静态模板中编译，后端服务只发布动态视图数据。每个服务在 `$XDG_RUNTIME_DIR/meta-shell/` 下拥有自己的运行时文件。
 
 前端只读取生成的输出文件；其他面板、applet 或脚本也可以复用同一套状态文件。
 
@@ -39,7 +39,7 @@
 - ⚡ **原子更新**：`write(tmp) + rename()` 更新状态文件，方便 inotify 监听
 - 🔒 目录权限 `0700`、文件权限 `0600`
 - 💓 **心跳与过期保护**：Meta 按住期间持续刷新时间戳；守护进程异常退出后前端自动隐藏旧 OSD
-- 📊 **系统指标采样**：独立的 `meta-shell-system` 服务按自己的轮询周期采样电池、温度、CPU、内存、网络状态/流量、音量并写入 `system.json`
+- 📊 **系统指标采样**：独立的 `meta-shell-system` 服务按自己的轮询周期采样电池、温度、CPU、内存、网络状态和音量并写入 `data-system.json`
 - 🖥 **全屏状态**：`state.json` 提供 `fullscreen` 布尔值（sway 等 provider 支持），供前端可选的 `hide_on_fullscreen` 使用；默认不影响顶栏显示
 - 🎛 **配置热加载**：约 1 秒内热加载 `backend.json`
 
@@ -64,7 +64,7 @@ inputs.meta-shell-daemon.url = "github:aoterman12365/meta-shell-daemon";
 # inputs.meta-shell-daemon.packages.${pkgs.system}.default
 ```
 
-该包安装四个二进制：`meta-shell-workspaces`、`meta-shell-system`、`meta-shell-tray`、`meta-shell-media`。`meta-shell-workspaces` 保留 compositor provider、evdev Meta 监听和图标缓存；其他服务只读写自己的运行时文件。
+该包安装 `meta-shell-workspaces` 启动器、按合成器拆分的 `meta-shell-workspaces-{niri,sway,hyprland,mango,cosmic}`、`meta-shell-system`、`meta-shell-tray` 和 `meta-shell-media`。共享的 evdev/图标/状态逻辑位于 `meta-shell-workspaces-core`。
 
 开发：
 
@@ -105,9 +105,10 @@ cargo test
 - `state.json` — 当前工作区/窗口状态（暂存区作为额外工作区包含在 `workspaces` 中）+ `meta_held` + `fullscreen` + `updated_ms`
 - `icons.json` — `app_id -> PNG 绝对路径` 映射及图标元数据
 - `icons/icon-<hash>.png` — 预渲染 RGBA 图标（哈希包含 `app_id|icon_path|icon_px`，主题/尺寸变化不会与旧缓存冲突）
-- `system.json` — 系统指标：电池百分比、温度（°C）、CPU 百分比、内存百分比、网络状态/流量、音量
-- `tray.json` / `tray/icon-*.png` — StatusNotifierItem 托盘 item 与 PNG 图标（后台线程运行 SNI watcher/host）
-- `tray.json` + `tray/icon-*.png` — StatusNotifierItem 托盘 item 与渲染后的图标，供前端 tray widget 使用
+- `data-system.json` — 语义指标、网络状态和 flags 布尔值
+- `data-workspaces.json` — 工作区/窗口列表、图标路径和活动 bar 标签
+- `data-tray.json` / `tray/icon-*.png` — StatusNotifierItem item 与渲染图标
+- `data-media.json` — 媒体元数据、播放状态、进度、封面路径/取色和可视化数值
 - `bar-items.json` — 后端生成的完整顶栏 item（`id`、`text`、字体、颜色、槽位、island/order、`beat`），前端只读取渲染；显示项布局与提醒阈值在后端 `backend.json` 的 `bar_content` 中配置
 - `control.sock` — 前端动作通道：接收 `activate_workspace` / `focus_window` / `refresh` / `set_interests` / `trigger_alert` 请求
 
