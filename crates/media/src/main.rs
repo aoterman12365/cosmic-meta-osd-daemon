@@ -53,13 +53,12 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn cache_cover(src: &str, runtime: &Path) -> Option<String> {
-    let bytes = std::fs::read(src).ok()?;
+fn cache_cover_bytes(bytes: &[u8], runtime: &Path) -> Option<String> {
     if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
         return None;
     }
     let mut hash = 1469598103934665603u64;
-    for byte in &bytes {
+    for byte in bytes {
         hash ^= *byte as u64;
         hash = hash.wrapping_mul(1099511628211);
     }
@@ -69,7 +68,7 @@ fn cache_cover(src: &str, runtime: &Path) -> Option<String> {
     let dest = dir.join(format!("cover-{hash:016x}.png"));
     if !dest.is_file() {
         let tmp = dir.join(format!(".tmp-cover-{}-{:016x}", std::process::id(), hash));
-        std::fs::write(&tmp, &bytes).ok()?;
+        std::fs::write(&tmp, bytes).ok()?;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
         if std::fs::rename(&tmp, &dest).is_err() {
             let _ = std::fs::remove_file(&tmp);
@@ -79,6 +78,80 @@ fn cache_cover(src: &str, runtime: &Path) -> Option<String> {
         }
     }
     Some(dest.to_string_lossy().into_owned())
+}
+
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in text.bytes() {
+        if b == b'=' || b.is_ascii_whitespace() {
+            continue;
+        }
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn cover_from_data_url(url: &str, runtime: &Path) -> Option<String> {
+    let rest = url.strip_prefix("data:")?;
+    let (header, payload) = rest.split_once(',')?;
+    let bytes = if header.to_ascii_lowercase().contains(";base64") {
+        decode_base64(payload)?
+    } else {
+        // Percent-encoded inline data URL.
+        percent_decode(payload)
+    };
+    cache_cover_bytes(&bytes, runtime)
+}
+
+fn cover_from_http(url: &str, runtime: &Path) -> Option<String> {
+    let tmp = runtime.join(format!(".cover-download-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let status = std::process::Command::new("curl")
+        .args(["-fsSL", "--max-time", "6", "--max-filesize", "16777216", "-o"])
+        .arg(&tmp)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let result = matches!(status, Ok(s) if s.success())
+        .then(|| std::fs::read(&tmp).ok())
+        .flatten()
+        .and_then(|bytes| cache_cover_bytes(&bytes, runtime));
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
+fn resolve_cover(url: &str, runtime: &Path) -> Option<String> {
+    if let Some(path) = art_url_to_path(url) {
+        if !path.is_file() {
+            return None;
+        }
+        let bytes = std::fs::read(&path).ok()?;
+        return cache_cover_bytes(&bytes, runtime);
+    }
+    if url.starts_with("data:") {
+        return cover_from_data_url(url, runtime);
+    }
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return cover_from_http(url, runtime);
+    }
+    None
 }
 
 fn palette_for_path(path: &str) -> Vec<String> {
@@ -195,30 +268,30 @@ fn main() {
     let mut displayed = vec![0.0f32; bars];
     let mut cava_retry_at = Instant::now();
     let mut last_key = String::new();
-    let mut palette_cache: Option<(String, Vec<String>)> = None;
+    let mut cover_cache: Option<(String, Option<String>, Vec<String>)> = None;
     log("started media data service");
 
     loop {
         let (info, _) = shared.snapshot();
         let has_media = info.has_media();
-        let art_path = if has_media && !info.art_url.is_empty() {
-            art_url_to_path(&info.art_url)
-                .filter(|p| p.is_file())
-                .and_then(|p| cache_cover(&p.to_string_lossy(), &runtime))
-        } else {
-            None
-        };
-        let palette = if let Some(path) = art_path.as_deref() {
-            match palette_cache.as_ref() {
-                Some((p, colors)) if p == path => colors.clone(),
-                _ => {
-                    let colors = palette_for_path(path);
-                    palette_cache = Some((path.to_string(), colors.clone()));
-                    colors
-                }
+        let (art_path, palette) = if has_media && !info.art_url.is_empty() {
+            let cached = cover_cache
+                .as_ref()
+                .filter(|(url, _, _)| url == &info.art_url);
+            if let Some((_, path, colors)) = cached {
+                (path.clone(), colors.clone())
+            } else {
+                let path = resolve_cover(&info.art_url, &runtime);
+                let colors = path
+                    .as_deref()
+                    .map(palette_for_path)
+                    .unwrap_or_default();
+                cover_cache = Some((info.art_url.clone(), path.clone(), colors.clone()));
+                (path, colors)
             }
         } else {
-            Vec::new()
+            cover_cache = None;
+            (None, Vec::new())
         };
         let status = match info.status {
             PlaybackStatus::Playing => "playing",
