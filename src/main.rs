@@ -2,6 +2,7 @@
 mod bar;
 mod config;
 mod tray;
+mod top_bars;
 mod icons;
 mod json_util;
 mod protocols;
@@ -325,6 +326,9 @@ struct Daemon {
     bar_tick_at: i64,
     notifications_check_at: i64,
     last_system: Option<system::SystemSnapshot>,
+    top_bars: top_bars::TopBars,
+    top_bars_cfg: serde_json::Value,
+    top_bars_path: PathBuf,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -628,10 +632,19 @@ impl Daemon {
         let cfg: BackendConfig = load_config(&self.config_path);
         let new_bc = cfg.bar_content.clone();
         let bc_changed = new_bc != self.bar_content_cfg;
+        let new_tb = cfg.top_bars.clone();
+        let tb_changed = new_tb != self.top_bars_cfg;
         let changed = self.icon_resolver.configure(cfg);
         if bc_changed {
             self.bar_content_cfg = new_bc;
             self.bar_dirty = true;
+        }
+        if tb_changed {
+            self.top_bars_cfg = new_tb;
+            self.top_bars.configure(self.top_bars_cfg.clone());
+            if let Some(sys) = self.last_system.clone() {
+                self.write_top_bars(&sys);
+            }
         }
         if verbose() || changed || bc_changed {
             log(&format!(
@@ -661,9 +674,11 @@ impl Daemon {
         } else {
             std::collections::HashSet::new()
         };
+        let mut top_metrics = top_bars::TopBars::needed_metrics(&self.top_bars_cfg);
+        top_metrics.extend(bar_metrics);
         let merged: Option<HashSet<String>> = match &self.interests {
             None => None,
-            Some(front) => Some(front.union(&bar_metrics).cloned().collect()),
+            Some(front) => Some(front.union(&top_metrics).cloned().collect()),
         };
         if let Some(set) = &merged {
             if set.is_empty() {
@@ -673,11 +688,18 @@ impl Daemon {
         let snap = self.system_sampler.sample(now_ms(), merged.as_ref());
         self.last_system = Some(snap.clone());
         self.bar_dirty = true;
+        self.write_top_bars(&snap);
         let Ok(text) = serde_json::to_string(&snap) else {
             return;
         };
         if let Err(e) = write_atomic(&self.system_path, &text) {
             log(&format!("write system.json failed: {e}"));
+        }
+    }
+
+    fn write_top_bars(&mut self, sys: &system::SystemSnapshot) {
+        if let Err(e) = self.top_bars.write_if_changed(&self.top_bars_path, sys, now_ms()) {
+            log(&format!("write top-bars.json failed: {e}"));
         }
     }
 
@@ -936,6 +958,7 @@ fn main() {
     let icons_path = runtime.join("icons.json");
     let system_path = runtime.join("system.json");
     let bar_items_path = runtime.join("bar-items.json");
+    let top_bars_path = runtime.join("top-bars.json");
     let cfg_path = config_path();
     let cfg = load_config(&cfg_path);
     let icon_resolver = IconResolver::new(&runtime, cfg);
@@ -976,6 +999,9 @@ fn main() {
         bar_tick_at: 0,
         notifications_check_at: 0,
         last_system: None,
+        top_bars: top_bars::TopBars::new(),
+        top_bars_cfg: serde_json::Value::Null,
+        top_bars_path,
     };
     log(&format!(
         "provider={} runtime={} config={}",
