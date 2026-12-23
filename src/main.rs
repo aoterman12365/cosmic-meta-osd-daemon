@@ -205,6 +205,8 @@ fn drain_wake_fd(fd: RawFd) {
 
 fn microphone_active() -> bool {
     let Ok(out) = std::process::Command::new("pactl")
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
         .args(["list", "source-outputs"])
         .output()
     else {
@@ -214,6 +216,8 @@ fn microphone_active() -> bool {
         return false;
     }
     let Ok(sources_out) = std::process::Command::new("pactl")
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
         .args(["list", "short", "sources"])
         .output()
     else {
