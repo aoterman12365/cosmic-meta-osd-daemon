@@ -8,7 +8,8 @@ use meta_shell_common::config::{config_path, load_config};
 use meta_shell_common::runtime::{ensure_runtime_dir, log, now_ms, write_atomic};
 use mpris::{MediaMonitor, PlaybackStatus};
 use serde_json::json;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,34 @@ fn hex_val(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
+}
+
+fn cache_cover(src: &str, runtime: &Path) -> Option<String> {
+    let bytes = std::fs::read(src).ok()?;
+    if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let mut hash = 1469598103934665603u64;
+    for byte in &bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    let dir = runtime.join("covers");
+    std::fs::create_dir_all(&dir).ok()?;
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    let dest = dir.join(format!("cover-{hash:016x}.png"));
+    if !dest.is_file() {
+        let tmp = dir.join(format!(".tmp-cover-{}-{:016x}", std::process::id(), hash));
+        std::fs::write(&tmp, &bytes).ok()?;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        if std::fs::rename(&tmp, &dest).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            if !dest.is_file() {
+                return None;
+            }
+        }
+    }
+    Some(dest.to_string_lossy().into_owned())
 }
 
 fn palette_for_path(path: &str) -> Vec<String> {
@@ -175,7 +204,7 @@ fn main() {
         let art_path = if has_media && !info.art_url.is_empty() {
             art_url_to_path(&info.art_url)
                 .filter(|p| p.is_file())
-                .map(|p| p.to_string_lossy().into_owned())
+                .and_then(|p| cache_cover(&p.to_string_lossy(), &runtime))
         } else {
             None
         };
