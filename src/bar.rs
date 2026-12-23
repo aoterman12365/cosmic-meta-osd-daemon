@@ -18,6 +18,7 @@ pub struct BarItem {
     pub order: Option<i64>,
     pub slots: Option<u32>,
     pub align: Option<String>,
+    pub valign: Option<String>,
     pub anchor_center: bool,
     pub beat: u64,
     pub visible: bool,
@@ -404,6 +405,10 @@ impl BarContent {
         let prefix = val_str(wcfg, "prefix", "").to_string();
         let suffix = val_str(wcfg, "suffix", "").to_string();
         let align = val_str(wcfg, "align", if matches!(name, "clock" | "bar-workspaces" | "network") { "center" } else { "right" }).to_string();
+        let valign = wcfg
+            .and_then(|v| v.get("valign"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         let slots_default: u32 = match name {
             "cpu" => 5,
             "memory" => 6,
@@ -599,6 +604,7 @@ impl BarContent {
             order: Some(order),
             slots: Some(slots),
             align: Some(align_out),
+            valign,
             anchor_center,
             beat,
             visible: true,
