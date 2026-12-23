@@ -39,6 +39,7 @@ The frontend only reads the generated files; other panels, applets or scripts ca
 - ⚡ **Atomic updates** via `write(tmp) + rename()` for inotify consumers
 - 🔒 Directory permissions `0700`, file permissions `0600`
 - 💓 **Heartbeat & stale protection**: refreshes timestamps while Meta is held so the frontend hides stale OSDs
+- 🎵 **Media cava visualizer**: `meta-shell-media` spawns cava only while media is playing, normalizes/smooths levels and publishes `data-media.json.visualizer[]`
 - 📊 **System metrics sampling**: the dedicated `meta-shell-system` service samples battery, temperature, CPU, memory, network status and volume into `data-system.json` on its own poll interval
 - 🖥 **Fullscreen state**: `state.json` exposes a `fullscreen` boolean (supported by the sway provider) for the frontend's optional `hide_on_fullscreen` bar setting; the bar stays visible by default
 - 🎛 **Config hot reload**: `backend.json` reloads within about a second
@@ -90,6 +91,12 @@ See [`examples/backend.json`](examples/backend.json).
 | `system_poll_ms` | `2000` | System metrics sampling / `data-system.json` write interval in milliseconds (clamped 500–60000) |
 | `workspace_slots` | `[]` | Static workspace slot list (strings or numbers), e.g. `["1","2","3","4","5","6","7","8"]`. Only applied for static-workspace providers (sway/scroll); dynamic providers (niri, Hyprland, mango) use their reported workspaces as-is without synthesized empty slots |
 | `workspace_count` | `0` | Shorthand when `workspace_slots` is empty: generate slots `1..N` (0 disables, max 64) |
+| `cava.enabled` | `true` | Run cava for the media visualizer while playing |
+| `cava.bars` | `12` | cava bars (clamped 1–32; keep aligned with template `Levels.columns`) |
+| `cava.framerate` | `30` | cava framerate (clamped 10–60) |
+| `cava.sensitivity` | `100` | cava sensitivity (clamped 1–300) |
+| `cava.input_method` / `input_source` | `pulse` / `auto` | cava audio input method/source |
+| `cava.cava_path` | `cava` | cava executable path |
 
 Changing `icon_px`, `icon_theme` or `fallback_themes` clears old cache files, re-renders PNGs and updates `icons.json`; changing `scratchpad_name` rewrites `state.json` immediately. The frontend reloads either automatically.
 
@@ -108,7 +115,7 @@ Files:
 - `data-system.json` — semantic metrics, network state and flag booleans
 - `data-workspaces.json` — workspace/window list, icon paths and active bar label
 - `data-tray.json` / `tray/icon-*.png` — StatusNotifierItem items and rendered icons
-- `data-media.json` — media metadata, playback state, progress, cover path/palette and visualizer values
+- `data-media.json` — media metadata, playback state, progress, cover path/palette and smoothed cava visualizer levels
 - `workspaces.sock` — frontend action channel: accepts `activate_workspace` / `focus_window` / `refresh` requests
 
 `state.json`:

@@ -39,6 +39,7 @@
 - ⚡ **原子更新**：`write(tmp) + rename()` 更新状态文件，方便 inotify 监听
 - 🔒 目录权限 `0700`、文件权限 `0600`
 - 💓 **心跳与过期保护**：Meta 按住期间持续刷新时间戳；守护进程异常退出后前端自动隐藏旧 OSD
+- 🎵 **媒体 cava 可视化**：`meta-shell-media` 只在媒体播放时启动 cava，归一化并平滑数值后写入 `data-media.json.visualizer[]`
 - 📊 **系统指标采样**：独立的 `meta-shell-system` 服务按自己的轮询周期采样电池、温度、CPU、内存、网络状态和音量并写入 `data-system.json`
 - 🖥 **全屏状态**：`state.json` 提供 `fullscreen` 布尔值（sway 等 provider 支持），供前端可选的 `hide_on_fullscreen` 使用；默认不影响顶栏显示
 - 🎛 **配置热加载**：约 1 秒内热加载 `backend.json`
@@ -90,6 +91,12 @@ cargo test
 | `system_poll_ms` | `2000` | 系统指标采样和写入 `data-system.json` 的间隔（毫秒，限制 500–60000） |
 | `workspace_slots` | `[]` | 静态工作区槽位列表（字符串或数字），例如 `["1","2","3","4","5","6","7","8"]`。仅对静态工作区 provider（sway/scroll）生效；动态 provider（niri、Hyprland、mango）直接使用合成器返回的工作区，不再合成空槽位 |
 | `workspace_count` | `0` | `workspace_slots` 为空时的简写：生成 `1..N` 个工作区槽位（0 表示关闭，最多 64） |
+| `cava.enabled` | `true` | 媒体播放时运行 cava 可视化 |
+| `cava.bars` | `12` | cava 柱数（限制 1–32，需与模板 `Levels.columns` 对齐） |
+| `cava.framerate` | `30` | cava 帧率（限制 10–60） |
+| `cava.sensitivity` | `100` | cava 灵敏度（限制 1–300） |
+| `cava.input_method` / `input_source` | `pulse` / `auto` | cava 音频输入方式/来源 |
+| `cava.cava_path` | `cava` | cava 可执行文件路径 |
 
 修改 `icon_px`、`icon_theme` 或 `fallback_themes` 后会清理旧缓存、重新渲染 PNG 并更新 `icons.json`；修改 `scratchpad_name` 会直接重写 `state.json`。前端都会自动重新加载。
 
@@ -108,7 +115,7 @@ cargo test
 - `data-system.json` — 语义指标、网络状态和 flags 布尔值
 - `data-workspaces.json` — 工作区/窗口列表、图标路径和活动 bar 标签
 - `data-tray.json` / `tray/icon-*.png` — StatusNotifierItem item 与渲染图标
-- `data-media.json` — 媒体元数据、播放状态、进度、封面路径/取色和可视化数值
+- `data-media.json` — 媒体元数据、播放状态、进度、封面路径/取色和平滑后的 cava 可视化数值
 - `workspaces.sock` — 前端动作通道：接收 `activate_workspace` / `focus_window` / `refresh` 请求
 
 `state.json`：
