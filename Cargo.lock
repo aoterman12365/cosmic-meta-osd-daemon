@@ -614,6 +614,7 @@ dependencies = [
 name = "meta-shell-osd"
 version = "0.4.0"
 dependencies = [
+ "libc",
  "meta-shell-common",
  "meta-shell-system",
  "serde",
@@ -633,6 +634,7 @@ dependencies = [
 name = "meta-shell-topbars"
 version = "0.4.0"
 dependencies = [
+ "libc",
  "meta-shell-common",
  "meta-shell-system",
  "serde",

@@ -11,5 +11,6 @@ path = "src/main.rs"
 [dependencies]
 meta-shell-common.workspace = true
 meta-shell-system.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

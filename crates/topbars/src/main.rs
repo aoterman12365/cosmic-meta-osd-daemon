@@ -2,8 +2,9 @@ mod top_bars;
 
 use meta_shell_common::config::load_config;
 use meta_shell_common::runtime::{
-    config_path, ensure_runtime_dir, file_stat, log, now_ms, read_file_limited, FileStat,
+    config_path, ensure_runtime_dir, log, now_ms, read_file_limited,
 };
+use meta_shell_common::watch::DirWatcher;
 use meta_shell_system::SystemSnapshot;
 use std::thread;
 use std::time::Duration;
@@ -17,38 +18,67 @@ fn main() {
     let cfg_path = config_path();
     let system_path = runtime.join("system.json");
     let out_path = runtime.join("top-bars.json");
+    let cfg_name = cfg_path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "backend.json".into());
 
-    let mut cfg_stat: Option<FileStat> = None;
-    let mut sys_stat: Option<FileStat> = None;
+    let mut cfg = load_config(&cfg_path);
     let mut top_bars = TopBars::new();
-    let mut last_system: Option<SystemSnapshot> = None;
+    top_bars.configure(cfg.top_bars.clone());
+    let mut last_system = read_file_limited(&system_path, 2 * 1024 * 1024)
+        .and_then(|t| serde_json::from_str::<SystemSnapshot>(&t).ok());
+    let mut watcher = DirWatcher::new(&[
+        runtime.clone(),
+        cfg_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| runtime.clone()),
+    ]);
+
+    if let Some(sys) = last_system.as_ref() {
+        write_bars(&mut top_bars, &out_path, sys);
+    }
+    log("started top-bars generator");
 
     loop {
         let mut changed = false;
-        let st = file_stat(&cfg_path);
-        if st != cfg_stat {
-            cfg_stat = st;
-            let cfg = load_config(&cfg_path);
-            top_bars.configure(cfg.top_bars);
-            changed = true;
-            log("loaded top-bars config");
-        }
-        let sst = file_stat(&system_path);
-        if sst != sys_stat {
-            sys_stat = sst;
-            if let Some(text) = read_file_limited(&system_path, 2 * 1024 * 1024) {
-                if let Ok(sys) = serde_json::from_str::<SystemSnapshot>(&text) {
-                    last_system = Some(sys);
+        if let Some(w) = watcher.as_mut() {
+            let mut pfd = libc::pollfd {
+                fd: w.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ret = unsafe { libc::poll(&mut pfd, 1, 2000) };
+            if ret > 0 && pfd.revents & libc::POLLIN != 0 {
+                let names = w.drain();
+                let all = names.iter().any(|n| n == "*");
+                if names.iter().any(|n| n == "system.json") || all {
+                    last_system = read_file_limited(&system_path, 2 * 1024 * 1024)
+                        .and_then(|t| serde_json::from_str::<SystemSnapshot>(&t).ok());
                     changed = true;
                 }
+                if names.iter().any(|n| n == &cfg_name) || all {
+                    cfg = load_config(&cfg_path);
+                    top_bars.configure(cfg.top_bars.clone());
+                    changed = true;
+                    log("loaded top-bars config");
+                }
             }
+        } else {
+            thread::sleep(Duration::from_millis(250));
+            // Fallback path if inotify is unavailable.
+            cfg = load_config(&cfg_path);
+            top_bars.configure(cfg.top_bars.clone());
+            last_system = read_file_limited(&system_path, 2 * 1024 * 1024)
+                .and_then(|t| serde_json::from_str::<SystemSnapshot>(&t).ok());
+            changed = true;
         }
         if changed {
             if let Some(sys) = last_system.as_ref() {
                 write_bars(&mut top_bars, &out_path, sys);
             }
         }
-        thread::sleep(Duration::from_millis(200));
     }
 }
 

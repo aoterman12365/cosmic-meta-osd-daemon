@@ -4,13 +4,15 @@ mod ui;
 use bar::BarContent;
 use meta_shell_common::config::load_config;
 use meta_shell_common::runtime::{
-    config_path, ensure_runtime_dir, file_stat, log, now_ms, read_file_limited, write_atomic,
+    config_path, ensure_runtime_dir, log, now_ms, read_file_limited, write_atomic,
 };
+use meta_shell_common::watch::DirWatcher;
 use meta_shell_common::state::Snapshot;
 use meta_shell_system::SystemSnapshot;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -174,13 +176,16 @@ fn main() {
         std::process::exit(1);
     });
     let cfg_path = config_path();
+    let cfg_name = cfg_path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "backend.json".into());
     let state_path = runtime.join("state.json");
     let system_path = runtime.join("system.json");
     let ui_path = runtime.join("bar-ui.json");
     let control = setup_control(&runtime);
 
-    let mut config = load_config(&cfg_path);
-    let mut bar_cfg: Value = config.bar_content.clone();
+    let mut bar_cfg: Value = load_config(&cfg_path).bar_content;
     let mut snapshot = Snapshot::default();
     let mut system: Option<SystemSnapshot> = None;
     let mut bc = BarContent::new();
@@ -190,8 +195,6 @@ fn main() {
     let mut notifications_check_at = 0i64;
     let mut microphone_check_at = 0i64;
 
-    // Initial load.
-    let mut cfg_stat = file_stat(&cfg_path);
     if let Some(text) = read_file_limited(&state_path, 4 * 1024 * 1024) {
         if let Ok(v) = serde_json::from_str::<Snapshot>(&text) {
             snapshot = v;
@@ -202,52 +205,21 @@ fn main() {
             system = Some(v);
         }
     }
-    let mut state_stat = file_stat(&state_path);
-    let mut system_stat = file_stat(&system_path);
+    let mut watcher = DirWatcher::new(&[
+        runtime.clone(),
+        cfg_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| runtime.clone()),
+    ]);
+    if watcher.is_none() {
+        log("inotify unavailable; falling back to 250ms polling");
+    }
     log("started bar generator");
 
     loop {
         let now = now_ms();
         let mut changed = false;
-
-        let st = file_stat(&cfg_path);
-        if st != cfg_stat {
-            cfg_stat = st;
-            config = load_config(&cfg_path);
-            bar_cfg = config.bar_content.clone();
-            notifications_check_at = 0;
-            microphone_check_at = 0;
-            changed = true;
-            log("reloaded bar config");
-        }
-
-        let st = file_stat(&state_path);
-        if st != state_stat {
-            state_stat = st;
-            if let Some(text) = read_file_limited(&state_path, 4 * 1024 * 1024) {
-                if let Ok(v) = serde_json::from_str::<Snapshot>(&text) {
-                    snapshot = v;
-                    changed = true;
-                }
-            }
-        }
-
-        let st = file_stat(&system_path);
-        if st != system_stat {
-            system_stat = st;
-            if let Some(text) = read_file_limited(&system_path, 2 * 1024 * 1024) {
-                if let Ok(v) = serde_json::from_str::<SystemSnapshot>(&text) {
-                    system = Some(v);
-                    changed = true;
-                }
-            }
-        }
-
-        if let Some(listener) = &control {
-            if process_control(listener, &mut bc, &bar_cfg) {
-                changed = true;
-            }
-        }
 
         if now >= notifications_check_at {
             let count = if BarContent::needs_notifications(&bar_cfg) {
@@ -272,6 +244,81 @@ fn main() {
             microphone_check_at = now + 1000;
         }
 
+        if let Some(w) = watcher.as_mut() {
+            let mut pfds: Vec<libc::pollfd> = vec![libc::pollfd {
+                fd: w.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            }];
+            let control_idx = control.as_ref().map(|l| {
+                pfds.push(libc::pollfd {
+                    fd: l.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                pfds.len() - 1
+            });
+            let next = next_tick
+                .min(notifications_check_at)
+                .min(microphone_check_at);
+            let timeout = if changed {
+                0
+            } else {
+                (next - now).clamp(0, 1000) as i32
+            };
+            let ret = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout) };
+            if ret > 0 {
+                if pfds[0].revents & libc::POLLIN != 0 {
+                    let names = w.drain();
+                    let all = names.iter().any(|n| n == "*");
+                    if all || names.iter().any(|n| n == &cfg_name) {
+                        bar_cfg = load_config(&cfg_path).bar_content;
+                        notifications_check_at = 0;
+                        microphone_check_at = 0;
+                        changed = true;
+                        log("reloaded bar config");
+                    }
+                    if all || names.iter().any(|n| n == "state.json") {
+                        if let Some(text) = read_file_limited(&state_path, 4 * 1024 * 1024) {
+                            if let Ok(v) = serde_json::from_str::<Snapshot>(&text) {
+                                snapshot = v;
+                                changed = true;
+                            }
+                        }
+                    }
+                    if all || names.iter().any(|n| n == "system.json") {
+                        system = read_file_limited(&system_path, 2 * 1024 * 1024)
+                            .and_then(|t| serde_json::from_str::<SystemSnapshot>(&t).ok());
+                        if system.is_some() {
+                            changed = true;
+                        }
+                    }
+                }
+                if let Some(ci) = control_idx {
+                    if pfds[ci].revents & libc::POLLIN != 0 {
+                        if let Some(listener) = &control {
+                            if process_control(listener, &mut bc, &bar_cfg) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            thread::sleep(Duration::from_millis(250));
+            bar_cfg = load_config(&cfg_path).bar_content;
+            snapshot = read_file_limited(&state_path, 4 * 1024 * 1024)
+                .and_then(|t| serde_json::from_str::<Snapshot>(&t).ok())
+                .unwrap_or_default();
+            system = read_file_limited(&system_path, 2 * 1024 * 1024)
+                .and_then(|t| serde_json::from_str::<SystemSnapshot>(&t).ok());
+            if let Some(listener) = &control {
+                let _ = process_control(listener, &mut bc, &bar_cfg);
+            }
+            changed = true;
+        }
+
+        let now = now_ms();
         if let Some(sys) = system.as_ref() {
             if changed || now >= next_tick {
                 let items = bc.collect(&bar_cfg, sys, &snapshot, now);
@@ -286,9 +333,9 @@ fn main() {
                 }
                 next_tick = now + 1000;
             }
+        } else if now >= next_tick {
+            next_tick = now + 1000;
         }
-
-        thread::sleep(Duration::from_millis(250));
     }
 }
 
