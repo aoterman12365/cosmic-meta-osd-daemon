@@ -15,7 +15,7 @@
 
 > A small set of independent Rust services with atomic runtime files and zero `.so` plugins: `workspaces`, `system`, `tray`, `bar` and `topbars`.
 
-Rust backend services for [`meta-shell`](https://github.com/aoterman12365/meta-shell). The old monolith is split by responsibility: `meta-shell-workspaces` (providers, evdev Meta, workspace/icon state), `meta-shell-system` (system metrics), `meta-shell-tray` (SNI), `meta-shell-bar` (declarative center-island UI generation), `meta-shell-topbars` (top progress bars), `meta-shell-media` (MPRIS metadata and cover art paths) and `meta-shell-osd` (declarative OSD UI generation). Each service owns its own runtime files under `$XDG_RUNTIME_DIR/meta-shell/`.
+Rust backend services for [`meta-shell`](https://github.com/aoterman12365/meta-shell). The old monolith is split by responsibility: `meta-shell-workspaces` (providers, evdev Meta, workspace/icon state), `meta-shell-system` (system metrics), `meta-shell-tray` (SNI), `meta-shell-tray` and `meta-shell-media` (MPRIS view data and cover art paths). UI structure is compiled statically in the frontend template; backend services only publish dynamic view data. Each service owns its own runtime files under `$XDG_RUNTIME_DIR/meta-shell/`.
 
 The frontend only reads the generated files; other panels, applets or scripts can reuse the same state files.
 
@@ -64,7 +64,7 @@ inputs.meta-shell-daemon.url = "github:aoterman12365/meta-shell-daemon";
 # inputs.meta-shell-daemon.packages.${pkgs.system}.default
 ```
 
-The package installs seven binaries: `meta-shell-workspaces`, `meta-shell-system`, `meta-shell-tray`, `meta-shell-bar`, `meta-shell-topbars`, `meta-shell-media` and `meta-shell-osd`. `meta-shell-workspaces` keeps the compositor providers, evdev Meta monitoring and icon cache; the other services only consume/write their own runtime files.
+The package installs four binaries: `meta-shell-workspaces`, `meta-shell-system`, `meta-shell-tray` and `meta-shell-media`. `meta-shell-workspaces` keeps the compositor providers, evdev Meta monitoring and icon cache; the other services only consume/write their own runtime files.
 
 Development:
 
