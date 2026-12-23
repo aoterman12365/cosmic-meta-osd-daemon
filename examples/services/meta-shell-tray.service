@@ -1,12 +1,11 @@
 [Unit]
-Description=Workspace/icon state daemon for meta-shell
+Description=StatusNotifierItem tray service for meta-shell
 PartOf=graphical-session.target
 After=graphical-session.target
-ConditionEnvironment=WAYLAND_DISPLAY
 
 [Service]
 Type=simple
-ExecStart=/run/current-system/sw/bin/meta-shell-daemon
+ExecStart=/run/current-system/sw/bin/meta-shell-tray
 Restart=on-failure
 RestartSec=1
 

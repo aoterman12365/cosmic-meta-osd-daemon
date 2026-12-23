@@ -13,9 +13,9 @@
   <img src="docs/screenshot.png" alt="Frontend UI powered by meta-shell-daemon" width="880" />
 </p>
 
-> One Rust binary with every provider built in, zero `.so` plugins, and an atomic `state.json` / `icons.json` / `system.json` runtime protocol.
+> A small set of independent Rust services with atomic runtime files and zero `.so` plugins: `workspaces`, `system`, `tray`, `bar` and `topbars`.
 
-Rust backend daemon for [`meta-shell`](https://github.com/aoterman12365/meta-shell). It gathers compositor workspace/window/scratchpad state, listens for the evdev Meta key, resolves application icons, samples system metrics, and publishes read-only runtime protocol files under `$XDG_RUNTIME_DIR/meta-shell/`.
+Rust backend services for [`meta-shell`](https://github.com/aoterman12365/meta-shell). The old monolith is split by responsibility: `meta-shell-workspaces` (providers, evdev Meta, workspace/icon state), `meta-shell-system` (system metrics), `meta-shell-tray` (SNI), `meta-shell-bar` (declarative center-island UI generation) and `meta-shell-topbars` (top progress bars). Each service owns its own runtime files under `$XDG_RUNTIME_DIR/meta-shell/`.
 
 The frontend only reads the generated files; other panels, applets or scripts can reuse the same state files.
 
@@ -39,7 +39,7 @@ The frontend only reads the generated files; other panels, applets or scripts ca
 - ⚡ **Atomic updates** via `write(tmp) + rename()` for inotify consumers
 - 🔒 Directory permissions `0700`, file permissions `0600`
 - 💓 **Heartbeat & stale protection**: refreshes timestamps while Meta is held so the frontend hides stale OSDs
-- 📊 **System metrics sampling**: samples battery, temperature, CPU, memory, network status/rate and volume into `system.json` on demand; the frontend can declare needed metrics via `set_interests`, so unused sources are not polled (e.g. no `wpctl` subprocess when volume is unused)
+- 📊 **System metrics sampling**: the dedicated `meta-shell-system` service samples battery, temperature, CPU, memory, network status/rate and volume into `system.json` on its own poll interval
 - 🖥 **Fullscreen state**: `state.json` exposes a `fullscreen` boolean (supported by the sway provider) for the frontend's optional `hide_on_fullscreen` bar setting; the bar stays visible by default
 - 🎛 **Config hot reload**: `backend.json` reloads within about a second
 
@@ -64,7 +64,7 @@ inputs.meta-shell-daemon.url = "github:aoterman12365/meta-shell-daemon";
 # inputs.meta-shell-daemon.packages.${pkgs.system}.default
 ```
 
-The package installs only `bin/meta-shell-daemon` (providers are compiled in).
+The package installs five binaries: `meta-shell-workspaces`, `meta-shell-system`, `meta-shell-tray`, `meta-shell-bar` and `meta-shell-topbars`. `meta-shell-workspaces` keeps the compositor providers, evdev Meta monitoring and icon cache; the other services only consume/write their own runtime files.
 
 Development:
 

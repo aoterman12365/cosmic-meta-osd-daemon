@@ -1,0 +1,14 @@
+[Unit]
+Description=Workspace/icon/scratchpad state service for meta-shell
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=simple
+ExecStart=/run/current-system/sw/bin/meta-shell-workspaces
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=graphical-session.target

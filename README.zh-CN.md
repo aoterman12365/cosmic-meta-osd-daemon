@@ -13,9 +13,9 @@
   <img src="docs/screenshot.png" alt="meta-shell-daemon 驱动的前端效果" width="880" />
 </p>
 
-> 单个内置全部 provider 的 Rust 二进制，零 `.so` 插件；提供原子写入的 `state.json` / `icons.json` / `system.json` 运行时协议。
+> 一组独立的 Rust 服务，零 `.so` 插件，通过原子写入的运行时文件通信：`workspaces`、`system`、`tray`、`bar`、`topbars`。
 
-[`meta-shell`](https://github.com/aoterman12365/meta-shell) 的后端守护进程，用 Rust 编写。负责采集合成器工作区 / 窗口 / 暂存区状态、监听 evdev Meta 键、解析应用图标、采样系统指标，并在 `$XDG_RUNTIME_DIR/meta-shell/` 下发布只读运行时协议文件。
+[`meta-shell`](https://github.com/aoterman12365/meta-shell) 的后端服务，用 Rust 编写。原来的单进程大后端按职责拆分：`meta-shell-workspaces`（provider、evdev Meta、工作区/图标状态）、`meta-shell-system`（系统指标）、`meta-shell-tray`（SNI）、`meta-shell-bar`（声明式中心岛 UI 生成）、`meta-shell-topbars`（顶部进度条）。每个服务在 `$XDG_RUNTIME_DIR/meta-shell/` 下拥有自己的运行时文件。
 
 前端只读取生成的输出文件；其他面板、applet 或脚本也可以复用同一套状态文件。
 
@@ -39,7 +39,7 @@
 - ⚡ **原子更新**：`write(tmp) + rename()` 更新状态文件，方便 inotify 监听
 - 🔒 目录权限 `0700`、文件权限 `0600`
 - 💓 **心跳与过期保护**：Meta 按住期间持续刷新时间戳；守护进程异常退出后前端自动隐藏旧 OSD
-- 📊 **系统指标采样**：电池、温度、CPU、内存、网络状态/流量、音量按需采样并写入 `system.json`；前端可通过 `set_interests` 声明当前需要的指标，不需要时不轮询对应数据（例如不执行 `wpctl`）
+- 📊 **系统指标采样**：独立的 `meta-shell-system` 服务按自己的轮询周期采样电池、温度、CPU、内存、网络状态/流量、音量并写入 `system.json`
 - 🖥 **全屏状态**：`state.json` 提供 `fullscreen` 布尔值（sway 等 provider 支持），供前端可选的 `hide_on_fullscreen` 使用；默认不影响顶栏显示
 - 🎛 **配置热加载**：约 1 秒内热加载 `backend.json`
 
@@ -64,7 +64,7 @@ inputs.meta-shell-daemon.url = "github:aoterman12365/meta-shell-daemon";
 # inputs.meta-shell-daemon.packages.${pkgs.system}.default
 ```
 
-该包只安装 `bin/meta-shell-daemon`（provider 已静态内置）。
+该包安装五个二进制：`meta-shell-workspaces`、`meta-shell-system`、`meta-shell-tray`、`meta-shell-bar`、`meta-shell-topbars`。`meta-shell-workspaces` 保留 compositor provider、evdev Meta 监听和图标缓存；其他服务只读写自己的运行时文件。
 
 开发：
 
