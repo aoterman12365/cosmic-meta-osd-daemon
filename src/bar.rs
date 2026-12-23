@@ -444,14 +444,27 @@ impl BarContent {
         let (text, color_out, align_out) = match name {
             "flags" => {
                 let mut mask = 0u32;
-                if self.microphone_active {
-                    mask |= 0x01; // Braille dot 1: top
-                }
-                if self.notifications_count > 0 {
-                    mask |= 0x02; // Braille dot 2: middle
-                }
-                if sys.volume.available && !sys.volume.muted && sys.volume.percent > 0.0 {
-                    mask |= 0x04; // Braille dot 3: bottom
+                let rows = val_str(wcfg, "braille_rows", "top").to_ascii_lowercase();
+                if rows == "bottom" {
+                    if self.microphone_active {
+                        mask |= 0x02; // dot 2: row 2
+                    }
+                    if self.notifications_count > 0 {
+                        mask |= 0x04; // dot 3: row 3
+                    }
+                    if sys.volume.available && !sys.volume.muted && sys.volume.percent > 0.0 {
+                        mask |= 0x40; // dot 7: row 4
+                    }
+                } else {
+                    if self.microphone_active {
+                        mask |= 0x01; // dot 1: row 1
+                    }
+                    if self.notifications_count > 0 {
+                        mask |= 0x02; // dot 2: row 2
+                    }
+                    if sys.volume.available && !sys.volume.muted && sys.volume.percent > 0.0 {
+                        mask |= 0x04; // dot 3: row 3
+                    }
                 }
                 if mask == 0 && val_bool(wcfg, "hide_when_none", false) {
                     return None;
@@ -1012,6 +1025,18 @@ mod tests {
         bc.set_notifications_count(1);
         bc.set_microphone_active(true);
         assert_eq!(text(&mut bc, &sys), "\u{2807}");
+        let cfg_bottom = json!({
+            "enabled": true,
+            "items": { "left": [], "center": ["flags"], "right": [] },
+            "widgets": { "flags": { "font_size": 20, "braille_rows": "bottom" } }
+        });
+        bc.set_microphone_active(false);
+        bc.set_notifications_count(0);
+        sys.volume.muted = false;
+        sys.volume.percent = 30.0;
+        let items = bc.collect(&cfg_bottom, &sys, &snap, 5_000);
+        let it = items.iter().find(|i| i.id == "flags").unwrap();
+        assert_eq!(it.text, "\u{2840}");
         assert!(BarContent::needs_microphone(&cfg));
         assert!(BarContent::needs_notifications(&cfg));
         assert!(BarContent::needed_metrics(&cfg).contains("volume"));
