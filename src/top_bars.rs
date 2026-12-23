@@ -11,6 +11,8 @@ struct BarOut {
     length: f32,
     width: f32,
     color: String,
+    dot_left_color: String,
+    dot_right_color: String,
     progress: f32,
 }
 
@@ -22,6 +24,7 @@ struct BarsOut {
     gap: f32,
     margin_top: f32,
     track_opacity: f32,
+    dot_radius: f32,
     items: Vec<BarOut>,
 }
 
@@ -73,6 +76,7 @@ impl TopBars {
         let gap = val_f32(cfg, "gap", 4.0).clamp(0.0, 64.0);
         let margin_top = val_f32(cfg, "margin_top", 4.0).clamp(0.0, 512.0);
         let track_opacity = val_f32(cfg, "track_opacity", 0.22).clamp(0.0, 1.0);
+        let dot_radius = val_f32(cfg, "dot_radius", 3.0).clamp(0.0, 32.0);
         let mut items = Vec::new();
         if enabled {
             if let Some(arr) = cfg.get("items").and_then(|v| v.as_array()) {
@@ -99,6 +103,16 @@ impl TopBars {
                         .and_then(|v| v.as_str())
                         .unwrap_or(default_color(metric))
                         .to_string();
+                    let dot_left_color = item
+                        .get("dot_left_color")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&color)
+                        .to_string();
+                    let dot_right_color = item
+                        .get("dot_right_color")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&color)
+                        .to_string();
                     items.push(BarOut {
                         id: item
                             .get("id")
@@ -108,6 +122,8 @@ impl TopBars {
                         length,
                         width,
                         color,
+                        dot_left_color,
+                        dot_right_color,
                         progress,
                     });
                 }
@@ -117,6 +133,7 @@ impl TopBars {
             gap.to_bits(),
             margin_top.to_bits(),
             track_opacity.to_bits(),
+            dot_radius.to_bits(),
             &items,
         ))
         .unwrap_or_default();
@@ -131,6 +148,7 @@ impl TopBars {
             gap,
             margin_top,
             track_opacity,
+            dot_radius,
             items,
         };
         let text = serde_json::to_string(&out).map_err(|e| e.to_string())?;
@@ -260,6 +278,8 @@ mod tests {
         assert!((items[2]["progress"].as_f64().unwrap() - 0.88).abs() < 1e-6);
         assert!((items[3]["progress"].as_f64().unwrap() - 0.5).abs() < 1e-6);
         assert_eq!(v["gap"].as_f64().unwrap(), 4.0);
+        assert_eq!(v["dot_radius"].as_f64().unwrap(), 3.0);
+        assert_eq!(items[0]["dot_left_color"].as_str().unwrap(), "#112233");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
