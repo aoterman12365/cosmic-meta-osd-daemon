@@ -84,11 +84,12 @@ impl CosmicWayland {
         wss.sort_by(|a, b| a.coords.cmp(&b.coords).then_with(|| a.name.cmp(&b.name)));
         let mut snap = Snapshot::default();
         for (idx, w) in wss.iter().enumerate() {
+            let ws_active = w.state_bits & 1 != 0;
             let mut ws = WorkspaceInfo {
                 id: (idx + 1) as i64,
                 index: (idx + 1) as i64,
                 name: w.name.clone(),
-                active: w.state_bits & 1 != 0,
+                active: ws_active,
                 urgent: w.state_bits & 2 != 0,
                 hidden: w.state_bits & 4 != 0,
                 windows: Vec::new(),
@@ -106,7 +107,10 @@ impl CosmicWayland {
                     title: t.title.clone(),
                     minimized: t.minimized,
                     maximized: t.maximized,
-                    activated: t.activated,
+                    // COSMIC can keep `activated` set on a fullscreen window
+                    // while its workspace is not active. Only the active
+                    // workspace's active window is globally focused.
+                    activated: t.activated && ws_active,
                     sticky: t.sticky,
                 });
             }

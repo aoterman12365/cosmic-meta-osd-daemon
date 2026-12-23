@@ -600,6 +600,7 @@ fn build_workspaces(cfg: &GenConfig, wcfg: Option<&Value>, data: &OsdData<'_>) -
 
     let mut pills = Vec::new();
     for (i, ws) in ordered {
+        let ws_active = ws.active;
         let index = if ws.index > 0 { ws.index } else { i as i64 + 1 };
         let name = ws.name.trim();
         let idx = index.to_string();
@@ -623,7 +624,10 @@ fn build_workspaces(cfg: &GenConfig, wcfg: Option<&Value>, data: &OsdData<'_>) -
         let mut windows: Vec<&meta_shell_common::state::WindowInfo> = ws.windows.iter().collect();
         let total = windows.len();
         if total > cfg.max_icons {
-            if let Some(pos) = windows.iter().position(|w| w.activated) {
+            if let Some(pos) = windows
+                .iter()
+                .position(|w| ws_active && w.activated)
+            {
                 if pos >= cfg.max_icons {
                     let last = cfg.max_icons.saturating_sub(1);
                     windows.swap(pos, last);
@@ -640,6 +644,7 @@ fn build_workspaces(cfg: &GenConfig, wcfg: Option<&Value>, data: &OsdData<'_>) -
             } else {
                 win.app_id.as_str()
             };
+            let focused = ws_active && win.activated;
             let mut cell = if let Some(path) = icon_for(data.icons, app) {
                 json!({
                     "type": "Stack",
@@ -664,7 +669,7 @@ fn build_workspaces(cfg: &GenConfig, wcfg: Option<&Value>, data: &OsdData<'_>) -
                     "background": cfg.colors.text.with_alpha(if win.minimized { 0.12 } else { 0.22 }).css(),
                 })
             };
-            if win.activated {
+            if focused {
                 if let Some(obj) = cell.as_object_mut() {
                     obj.insert("background".into(), Value::String(focus_bg.css()));
                     obj.insert("radius".into(), json!(cfg.px(8.0)));
